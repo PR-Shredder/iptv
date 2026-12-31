@@ -41,7 +41,9 @@ for arch in "${@:-aarch64}"; do
 done
 
 "$tools/aapt2" compile --dir android/res -o "$out/res.zip"
-"$tools/aapt2" link -I "$platform/android.jar" --manifest android/AndroidManifest.xml -o "$out/unsigned.apk" "$out/res.zip"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+code=$(echo "$version" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')
+"$tools/aapt2" link --version-name "$version" --version-code "$code" -I "$platform/android.jar" --manifest android/AndroidManifest.xml -o "$out/unsigned.apk" "$out/res.zip"
 (cd "$out" && zip -qr unsigned.apk lib)
 "$tools/zipalign" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
 

@@ -3,6 +3,7 @@
 use crate::db::{Db, Filter, Item, Kind, Playlist, Profile, Program, Query, now};
 use crate::player::{self, Outcome, PlayerScreen, clock};
 use crate::vlc::Vlc;
+use crate::update::{self, Update};
 use crate::{import, platform, xtream};
 use anyhow::Result;
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
@@ -141,6 +142,17 @@ enum Action {
     UseProfile(i64),
     AddProfile(String),
     Ask(Question),
+    CheckUpdate,
+    Update(Update),
+    HideUpdate,
+}
+
+enum UpdateState {
+    Checking,
+    Current,
+    Available(Update),
+    Installing,
+    Failed(String),
 }
 
 enum Question {
@@ -152,6 +164,8 @@ enum Question {
 enum Message {
     Imported { playlist: Playlist, is_new: bool, result: Result<(usize, Result<usize>)> },
     GuideRefreshed,
+    UpdateChecked(Result<Option<Update>>),
+    UpdateInstalled(Result<()>),
     Details { key: String, result: Result<(Vec<Item>, Option<String>)> },
     #[cfg_attr(target_os = "android", expect(dead_code))]
     PickedFile(PathBuf),
@@ -185,6 +199,9 @@ pub struct App {
     busy: Option<String>,
     question: Option<Question>,
     notice: Option<(String, String)>,
+    update: UpdateState,
+    /// "Later" hides the bar until the next start; Beheer keeps showing the update.
+    update_hidden: bool,
 }
 
 pub fn run(options: eframe::NativeOptions) -> eframe::Result {
@@ -226,8 +243,12 @@ impl App {
             busy: None,
             question: None,
             notice: None,
+            update: UpdateState::Checking,
+            update_hidden: false,
         };
         app.reload()?;
+        update::clean_up();
+        app.check_update();
         app.refresh_old_guide();
         Ok(app)
     }
@@ -274,12 +295,39 @@ impl App {
         });
     }
 
+    fn check_update(&mut self) {
+        self.update = UpdateState::Checking;
+        self.spawn(|| Message::UpdateChecked(update::check()));
+    }
+
+    fn install_update(&mut self, update: Update) {
+        if cfg!(target_os = "android") {
+            // The browser downloads the APK; Android itself asks whether to install it.
+            self.ctx.open_url(egui::OpenUrl::new_tab(update.url));
+        } else {
+            self.update = UpdateState::Installing;
+            self.spawn(move || Message::UpdateInstalled(update::install(&update)));
+        }
+    }
+
     fn handle_messages(&mut self) {
         while let Ok(message) = self.messages.try_recv() {
             match message {
                 Message::GuideRefreshed => {
                     let result = self.reload();
                     self.check(result);
+                }
+                Message::UpdateChecked(result) => {
+                    self.update = match result {
+                        Ok(Some(update)) => UpdateState::Available(update),
+                        Ok(None) => UpdateState::Current,
+                        Err(error) => UpdateState::Failed(error.to_string()),
+                    }
+                }
+                Message::UpdateInstalled(Ok(())) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Message::UpdateInstalled(Err(error)) => {
+                    self.notice = Some(("Bijwerken mislukt".into(), error.to_string()));
+                    self.update = UpdateState::Failed(error.to_string());
                 }
                 Message::PickedFile(path) => {
                     if let Some(form) = &mut self.add {
@@ -358,6 +406,9 @@ impl App {
                 self.check(result);
             }
             Action::Ask(question) => self.question = Some(question),
+            Action::CheckUpdate => self.check_update(),
+            Action::Update(update) => self.install_update(update),
+            Action::HideUpdate => self.update_hidden = true,
         }
     }
 
@@ -844,7 +895,56 @@ impl App {
                     actions.push(Action::AddProfile(std::mem::take(&mut self.new_profile).trim().to_owned()));
                 }
             });
+            self.update_section(ui, actions);
         });
+    }
+
+    fn update_section(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        ui.add_space(28.0);
+        ui.heading("Versie");
+        let text = match &self.update {
+            UpdateState::Checking => "Zoeken naar een nieuwe versie…".into(),
+            UpdateState::Current => "Je hebt de nieuwste versie.".into(),
+            UpdateState::Available(update) => format!("Versie {} is beschikbaar.", update.version),
+            UpdateState::Installing => "Nieuwe versie downloaden. De app start daarna opnieuw.".into(),
+            UpdateState::Failed(error) => error.clone(),
+        };
+        ui.label(RichText::new(format!("Mijn IPTV {}. {text}", update::VERSION)).color(MUTED));
+        match &self.update {
+            UpdateState::Checking | UpdateState::Installing => {
+                ui.spinner();
+            }
+            UpdateState::Available(update) => {
+                if primary_button(ui, "Bijwerken").clicked() {
+                    actions.push(Action::Update(update.clone()));
+                }
+            }
+            UpdateState::Current | UpdateState::Failed(_) => {
+                if ui.add(egui::Button::new("Zoeken naar updates").min_size(vec2(0.0, 40.0))).clicked() {
+                    actions.push(Action::CheckUpdate);
+                }
+            }
+        }
+        ui.add_space(24.0);
+    }
+
+    /// Shown above every list while an update is waiting.
+    fn update_bar(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let UpdateState::Available(update) = &self.update else { return };
+        egui::Frame::new().fill(SURFACE).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::right_to_left(Align::Center), |ui| {
+                if primary_button(ui, "Bijwerken").clicked() {
+                    actions.push(Action::Update(update.clone()));
+                }
+                if ui.add(egui::Button::new("Later").fill(RAISED).min_size(vec2(0.0, 40.0))).clicked() {
+                    actions.push(Action::HideUpdate);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.add(egui::Label::new(format!("Nieuwe versie {}", update.version)).truncate());
+                });
+            });
+        });
+        ui.add_space(8.0);
     }
 
     fn add_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -998,6 +1098,9 @@ impl eframe::App for App {
                 } else if let Some(detail) = &self.detail {
                     self.detail_screen(ui, detail, &mut actions);
                 } else {
+                    if !self.update_hidden && self.tab != Tab::Manage {
+                        self.update_bar(ui, &mut actions);
+                    }
                     match self.tab {
                         Tab::List(kind) => self.list_screen(ui, kind, &mut actions),
                         Tab::Guide => self.guide_screen(ui, &mut actions),

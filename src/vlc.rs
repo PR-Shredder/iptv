@@ -98,7 +98,7 @@ impl Vlc {
             if instance.is_null() {
                 bail!("De videobibliotheek (libvlc) kon niet starten.");
             }
-            (api.set_user_agent)(instance, c"Mijn IPTV".as_ptr(), c"MijnIPTV/0.1".as_ptr());
+            (api.set_user_agent)(instance, c"Mijn IPTV".as_ptr(), concat!("MijnIPTV/", env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast());
             Ok(Box::leak(Box::new(Self { api, instance })))
         }
     }

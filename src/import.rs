@@ -10,7 +10,7 @@ use std::time::Duration;
 
 static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
-        .user_agent("MijnIPTV/0.1")
+        .user_agent(concat!("MijnIPTV/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .build()

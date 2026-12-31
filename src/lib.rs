@@ -4,6 +4,7 @@ pub mod import;
 pub mod m3u;
 mod platform;
 mod player;
+mod update;
 mod vlc;
 pub mod xmltv;
 pub mod xtream;

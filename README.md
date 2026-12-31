@@ -25,6 +25,15 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 
 De gids ververst zichzelf bij het starten als hij ouder is dan 12 uur. De zenders vernieuw je met de knop naast de lijst bij **Beheer**.
 
+## Bijwerken
+
+Bij het starten vraagt de app aan GitHub of er een nieuwere versie is. Zo ja, dan verschijnt er een balk met **Bijwerken**. Bij **Beheer** zie je welke versie je hebt en kun je zelf zoeken.
+
+- **Windows:** de app downloadt de nieuwe versie, vervangt zichzelf en start opnieuw. De map moet beschrijfbaar zijn, dus zet hem niet in `Program Files`.
+- **Android:** je browser downloadt de nieuwe APK. Open die en bevestig de installatie.
+
+Je afspeellijsten, favorieten en voortgang blijven staan. Voor de controle gaat er alleen een gewoon verzoek naar GitHub, zonder gegevens over jou of je lijsten.
+
 ## Bouwen
 
 Je hebt [Rust](https://rustup.rs) 1.95 of nieuwer nodig. De bouwscripts halen VLC op bij NuGet; dat hoef je niet zelf te doen.
@@ -63,6 +72,17 @@ cargo run
 cargo test
 ```
 
+### Een nieuwe versie uitbrengen
+
+1. Verhoog `version` in `Cargo.toml`, bouw voor Windows en Android, en push.
+2. Onderteken de APK steeds met **dezelfde sleutel** (`MIJN_IPTV_KEYSTORE`). Met een andere sleutel weigert Android de update. Bewaar de sleutel buiten de repo.
+3. Maak op GitHub een release met tag `v<versie>`, bijvoorbeeld `v0.3.0`, met deze bestanden en precies deze namen:
+   - `mijn-iptv.exe`: het programma zonder de VLC-map, voor de update
+   - `mijn-iptv.apk`: voor nieuwe installaties en updates
+   - `MijnIPTV-windows-x64.zip`: de hele map, voor nieuwe installaties
+
+Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere VLC nodig, dan moeten gebruikers de zip opnieuw uitpakken.
+
 ## Toetsen
 
 | Toets | Doet |
@@ -82,6 +102,7 @@ cargo test
 | `src/import.rs` | Ophalen en opslaan |
 | `src/vlc.rs` | Koppeling met libvlc |
 | `src/player.rs`, `app.rs` | Afspeelscherm en de overige schermen |
+| `src/update.rs` | Nieuwe versies zoeken en installeren |
 | `src/platform.rs` | Verschillen tussen Windows en Android |
 | `tests/core.rs` | Tests, met een kleine nagebootste server |
 

@@ -1,6 +1,6 @@
 [package]
 name = "mijn-iptv"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Mediaspeler voor je eigen IPTV-afspeellijsten"
 
@@ -10,7 +10,7 @@ crate-type = ["rlib", "cdylib"]
 [dependencies]
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
-eframe = { version = "0.38", default-features = false, features = ["android-native-activity", "clipboard", "default_fonts", "glow", "persistence", "system_fonts", "wayland", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["android-native-activity", "clipboard", "default_fonts", "glow", "links", "persistence", "system_fonts", "wayland", "x11"] }
 egui_extras = { version = "0.38", features = ["http", "image"] }
 flate2 = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
