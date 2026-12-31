@@ -1,0 +1,296 @@
+//! Kleine koppeling met libvlc 3. De bibliotheek wordt bij het afspelen geladen, dus bouwen kan zonder VLC.
+
+use anyhow::{Context, Result, bail};
+use libloading::Library;
+use std::ffi::{CString, c_char, c_int, c_uint, c_void};
+use std::ptr::null_mut;
+use std::sync::{Arc, Mutex};
+
+type Ptr = *mut c_void;
+
+macro_rules! api {
+    ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+        #[allow(non_snake_case)]
+        struct Api { $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?,)* _library: Library }
+        impl Api {
+            /// The signatures below must match libvlc 3.
+            unsafe fn load(library: Library) -> Result<Self> {
+                unsafe { Ok(Self { $($name: *library.get(concat!("libvlc_", stringify!($name)))?,)* _library: library }) }
+            }
+        }
+    };
+}
+
+api! {
+    new(c_int, *const *const c_char) -> Ptr;
+    set_user_agent(Ptr, *const c_char, *const c_char);
+    media_new_location(Ptr, *const c_char) -> Ptr;
+    media_add_option(Ptr, *const c_char);
+    media_release(Ptr);
+    media_tracks_get(Ptr, *mut *mut *mut Track) -> c_uint;
+    media_tracks_release(*mut *mut Track, c_uint);
+    media_player_new_from_media(Ptr) -> Ptr;
+    media_player_get_media(Ptr) -> Ptr;
+    media_player_release(Ptr);
+    media_player_play(Ptr) -> c_int;
+    media_player_set_pause(Ptr, c_int);
+    media_player_stop(Ptr);
+    media_player_get_state(Ptr) -> c_int;
+    media_player_get_time(Ptr) -> i64;
+    media_player_set_time(Ptr, i64);
+    media_player_get_length(Ptr) -> i64;
+    video_set_callbacks(Ptr, Lock, Option<Unlock>, Display, Ptr);
+    video_set_format_callbacks(Ptr, Setup, Option<Cleanup>);
+}
+
+type Lock = unsafe extern "C" fn(Ptr, *mut Ptr) -> Ptr;
+type Unlock = unsafe extern "C" fn(Ptr, Ptr, *const Ptr);
+type Display = unsafe extern "C" fn(Ptr, Ptr);
+type Setup = unsafe extern "C" fn(*mut Ptr, *mut c_char, *mut c_uint, *mut c_uint, *mut c_uint, *mut c_uint) -> c_uint;
+type Cleanup = unsafe extern "C" fn(Ptr);
+
+#[repr(C)]
+struct Track {
+    codec: u32,
+    original_fourcc: u32,
+    id: c_int,
+    kind: c_int,
+    profile: c_int,
+    level: c_int,
+    video: *const VideoTrack,
+    // More fields follow; they are not used here.
+}
+
+#[repr(C)]
+struct VideoTrack {
+    height: c_uint,
+    width: c_uint,
+    sar_num: c_uint,
+    sar_den: c_uint,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum State {
+    Loading,
+    Playing,
+    Paused,
+    Ended,
+    Failed,
+}
+
+pub struct Vlc {
+    api: Api,
+    instance: Ptr,
+}
+
+// libvlc is thread-safe.
+unsafe impl Send for Vlc {}
+unsafe impl Sync for Vlc {}
+
+impl Vlc {
+    /// Never unloaded: libvlc's own threads and plugins may outlive a player.
+    pub fn load() -> Result<&'static Self> {
+        unsafe {
+            let library = open_library().context("De videobibliotheek (libvlc) is niet gevonden.")?;
+            let api = Api::load(library).context("Deze versie van libvlc wordt niet ondersteund.")?;
+            let args = [c"--quiet", c"--no-video-title-show", c"--network-caching=1500"].map(|a| a.as_ptr());
+            let instance = (api.new)(args.len() as c_int, args.as_ptr());
+            if instance.is_null() {
+                bail!("De videobibliotheek (libvlc) kon niet starten.");
+            }
+            (api.set_user_agent)(instance, c"Kijkluik".as_ptr(), c"Kijkluik/0.1".as_ptr());
+            Ok(Box::leak(Box::new(Self { api, instance })))
+        }
+    }
+
+    /// `on_frame` is called from a VLC thread for every new picture.
+    pub fn play(&'static self, url: &str, start_ms: i64, on_frame: impl Fn() + Send + Sync + 'static) -> Result<Player> {
+        let url = CString::new(url)?;
+        let screen = Box::into_raw(Box::new(Screen { back: vec![], size: [0; 2], front: Arc::default(), on_frame: Box::new(on_frame) }));
+        unsafe {
+            let api = &self.api;
+            let front = (*screen).front.clone();
+            let media = (api.media_new_location)(self.instance, url.as_ptr());
+            if start_ms > 0 {
+                let option = CString::new(format!(":start-time={}", start_ms / 1000))?;
+                (api.media_add_option)(media, option.as_ptr());
+            }
+            let player = (api.media_player_new_from_media)(media);
+            (api.media_release)(media);
+            (api.video_set_callbacks)(player, lock, None, display, screen.cast());
+            (api.video_set_format_callbacks)(player, setup, None);
+            (api.media_player_play)(player);
+            Ok(Player { vlc: self, player, screen, front })
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn open_library() -> Result<Library> {
+    use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library as WindowsLibrary};
+    let path = std::env::current_exe()?.with_file_name("libvlc").join("libvlc.dll");
+    // The flag makes Windows look for libvlccore.dll next to libvlc.dll.
+    Ok(unsafe { WindowsLibrary::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH)? }.into())
+}
+
+#[cfg(target_os = "android")]
+unsafe fn open_library() -> Result<Library> {
+    unsafe {
+        let library = Library::new("libvlc.so")?;
+        // Normally called by System.loadLibrary in Java.
+        let on_load: libloading::Symbol<unsafe extern "C" fn(Ptr, Ptr) -> c_int> = library.get("JNI_OnLoad")?;
+        on_load(crate::platform::java_vm(), null_mut());
+        Ok(library)
+    }
+}
+
+#[cfg(not(any(windows, target_os = "android")))]
+unsafe fn open_library() -> Result<Library> {
+    Ok(unsafe { Library::new("libvlc.so.5")? })
+}
+
+/// The most recent picture as RGBA, taken by the interface.
+#[derive(Default)]
+struct Front {
+    pixels: Vec<u8>,
+    size: [usize; 2],
+    is_new: bool,
+}
+
+/// Owned by VLC's video thread while playing. VLC handles one picture at a time: lock, fill, display.
+struct Screen {
+    back: Vec<u8>,
+    size: [usize; 2],
+    front: Arc<Mutex<Front>>,
+    on_frame: Box<dyn Fn() + Send + Sync>,
+}
+
+unsafe extern "C" fn setup(
+    opaque: *mut Ptr, chroma: *mut c_char, width: *mut c_uint, height: *mut c_uint, pitches: *mut c_uint, lines: *mut c_uint,
+) -> c_uint {
+    unsafe {
+        let screen = &mut *(*opaque).cast::<Screen>();
+        // Every picture is copied by the processor; larger than Full HD is scaled down by VLC to keep that affordable.
+        let scale = (1920.0 / *width as f64).min(1088.0 / *height as f64).min(1.0);
+        *width = (*width as f64 * scale) as c_uint;
+        *height = (*height as f64 * scale) as c_uint;
+        std::ptr::copy_nonoverlapping(c"RGBA".as_ptr(), chroma, 4);
+        *pitches = *width * 4;
+        *lines = *height;
+        screen.size = [*width as usize, *height as usize];
+        1
+    }
+}
+
+unsafe extern "C" fn lock(opaque: Ptr, planes: *mut Ptr) -> Ptr {
+    unsafe {
+        let screen = &mut *opaque.cast::<Screen>();
+        // VLC's converters may write a little past the last line.
+        screen.back.resize(screen.size[0] * screen.size[1] * 4 + 64, 0);
+        *planes = screen.back.as_mut_ptr().cast();
+        null_mut()
+    }
+}
+
+unsafe extern "C" fn display(opaque: Ptr, _picture: Ptr) {
+    let screen = unsafe { &mut *opaque.cast::<Screen>() };
+    {
+        let mut front = screen.front.lock().unwrap();
+        std::mem::swap(&mut front.pixels, &mut screen.back);
+        front.size = screen.size;
+        front.is_new = true;
+    }
+    (screen.on_frame)();
+}
+
+pub struct Player {
+    vlc: &'static Vlc,
+    player: Ptr,
+    screen: *mut Screen,
+    front: Arc<Mutex<Front>>,
+}
+
+impl Player {
+    /// Hands the newest picture to `show`, if there is one that was not shown before.
+    pub fn take_frame(&self, show: impl FnOnce([usize; 2], &[u8])) {
+        let mut front = self.front.lock().unwrap();
+        if std::mem::take(&mut front.is_new) {
+            show(front.size, &front.pixels[..front.size[0] * front.size[1] * 4]);
+        }
+    }
+
+    pub fn state(&self) -> State {
+        match unsafe { (self.vlc.api.media_player_get_state)(self.player) } {
+            3 => State::Playing,
+            4 => State::Paused,
+            5 | 6 => State::Ended,
+            7 => State::Failed,
+            _ => State::Loading,
+        }
+    }
+
+    pub fn set_paused(&self, paused: bool) {
+        unsafe { (self.vlc.api.media_player_set_pause)(self.player, paused as c_int) }
+    }
+
+    pub fn time(&self) -> i64 {
+        unsafe { (self.vlc.api.media_player_get_time)(self.player) }.max(0)
+    }
+
+    pub fn seek(&self, ms: i64) {
+        unsafe { (self.vlc.api.media_player_set_time)(self.player, ms) }
+    }
+
+    /// 0 for live streams.
+    pub fn length(&self) -> i64 {
+        unsafe { (self.vlc.api.media_player_get_length)(self.player) }.max(0)
+    }
+
+    /// Width of one pixel relative to its height. Standard-definition TV is often broadcast with non-square pixels.
+    pub fn pixel_aspect(&self) -> f32 {
+        const VIDEO: c_int = 1;
+        let api = &self.vlc.api;
+        unsafe {
+            let media = (api.media_player_get_media)(self.player);
+            if media.is_null() {
+                return 1.0;
+            }
+            let mut tracks = null_mut();
+            let count = (api.media_tracks_get)(media, &mut tracks);
+            let mut aspect = 1.0;
+            for i in 0..count as usize {
+                let track = &**tracks.add(i);
+                if track.kind == VIDEO && !track.video.is_null() {
+                    let video = &*track.video;
+                    if video.sar_num > 0 && video.sar_den > 0 {
+                        aspect = video.sar_num as f32 / video.sar_den as f32;
+                    }
+                }
+            }
+            if count > 0 {
+                (api.media_tracks_release)(tracks, count);
+            }
+            (api.media_release)(media);
+            aspect
+        }
+    }
+}
+
+struct Stopping(Ptr, *mut Screen);
+unsafe impl Send for Stopping {}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        let (vlc, stopping) = (self.vlc, Stopping(self.player, self.screen));
+        // Stopping waits for VLC's threads, which can take seconds on a dead connection.
+        std::thread::spawn(move || {
+            let Stopping(player, screen) = { stopping };
+            unsafe {
+                (vlc.api.media_player_stop)(player);
+                (vlc.api.media_player_release)(player);
+                // No more callbacks after stop, so nobody uses the screen any longer.
+                drop(Box::from_raw(screen));
+            }
+        });
+    }
+}

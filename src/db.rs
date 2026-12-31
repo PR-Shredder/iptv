@@ -1,0 +1,353 @@
+//! Datamodel en SQLite-opslag.
+
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::Duration;
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+pub enum Kind {
+    #[default]
+    Live,
+    Movie,
+    Series,
+    Episode,
+}
+
+/// A live channel, film, series or episode.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    /// Survives a playlist refresh; favorites and progress refer to it.
+    pub key: String,
+    pub kind: Kind,
+    pub name: String,
+    pub group: String,
+    pub logo: Option<String>,
+    /// Empty for an Xtream series: its episodes are fetched when it is opened.
+    pub url: String,
+    pub tvg_id: Option<String>,
+    pub remote_id: Option<String>,
+    pub description: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Playlist {
+    /// 0 until stored.
+    pub id: i64,
+    pub name: String,
+    pub is_xtream: bool,
+    /// M3U: http(s) URL or local file path. Xtream: server address.
+    pub source: String,
+    pub username: String,
+    // shortcut: plain text in app-private storage, use the OS keystore if the database is ever synced or exported
+    pub password: String,
+    pub epg_url: Option<String>,
+    pub refreshed: i64,
+    pub epg_refreshed: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Profile {
+    pub id: i64,
+    pub name: String,
+}
+
+/// Times are Unix seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program {
+    /// Lower-case XMLTV channel id.
+    pub tvg_id: String,
+    pub start: i64,
+    pub end: i64,
+    pub title: String,
+    pub description: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    Favorites,
+    Recent,
+}
+
+pub struct Query<'a> {
+    pub playlist: i64,
+    pub profile: i64,
+    pub kind: Kind,
+    pub search: &'a str,
+    pub group: Option<&'a str>,
+    pub filter: Filter,
+}
+
+pub struct Db(Connection);
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS playlist (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, is_xtream INTEGER NOT NULL,
+  source TEXT NOT NULL, username TEXT NOT NULL, password TEXT NOT NULL, epg_url TEXT, refreshed INTEGER NOT NULL, epg_refreshed INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS item (id INTEGER PRIMARY KEY, playlist INTEGER NOT NULL, kind INTEGER NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
+  search_name TEXT NOT NULL, grp TEXT NOT NULL, logo TEXT, url TEXT NOT NULL, tvg_id TEXT, remote_id TEXT, description TEXT);
+CREATE INDEX IF NOT EXISTS item_name ON item (playlist, kind, search_name);
+CREATE INDEX IF NOT EXISTS item_group ON item (playlist, kind, grp);
+CREATE INDEX IF NOT EXISTS item_key ON item (key);
+CREATE TABLE IF NOT EXISTS program (playlist INTEGER NOT NULL, tvg_id TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
+  title TEXT NOT NULL, description TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS program_time ON program (playlist, tvg_id, start);
+CREATE TABLE IF NOT EXISTS favorite (profile INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY (profile, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS progress (profile INTEGER NOT NULL, key TEXT NOT NULL, position INTEGER NOT NULL, duration INTEGER NOT NULL,
+  watched INTEGER NOT NULL, PRIMARY KEY (profile, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
+INSERT INTO profile (name) SELECT 'Ik' WHERE NOT EXISTS (SELECT 1 FROM profile);
+";
+
+const ITEM_COLUMNS: &str = "i.key, i.kind, i.name, i.grp, i.logo, i.url, i.tvg_id, i.remote_id, i.description";
+
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+/// Lower case without accents, so "cafe" finds "Café".
+pub fn normalize(text: &str) -> String {
+    text.trim().nfd().filter(|c| !is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
+}
+
+pub fn make_key(playlist: i64, item: &Item) -> String {
+    format!("{playlist}|{}|{}", item.kind as i64, item.remote_id.as_deref().unwrap_or(&item.url))
+}
+
+fn read_item(row: &Row) -> rusqlite::Result<Item> {
+    Ok(Item {
+        key: row.get(0)?,
+        kind: match row.get(1)? {
+            0 => Kind::Live,
+            1 => Kind::Movie,
+            2 => Kind::Series,
+            _ => Kind::Episode,
+        },
+        name: row.get(2)?,
+        group: row.get(3)?,
+        logo: row.get(4)?,
+        url: row.get(5)?,
+        tvg_id: row.get(6)?,
+        remote_id: row.get(7)?,
+        description: row.get(8)?,
+    })
+}
+
+fn read_program(row: &Row) -> rusqlite::Result<Program> {
+    Ok(Program { tvg_id: row.get(0)?, start: row.get(1)?, end: row.get(2)?, title: row.get(3)?, description: row.get(4)? })
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        let db = Connection::open(path)?;
+        // The interface reads while an import thread writes through its own connection.
+        db.busy_timeout(Duration::from_secs(30))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.execute_batch(SCHEMA)?;
+        Ok(Self(db))
+    }
+
+    fn list<T>(&self, sql: &str, args: impl rusqlite::Params, read: fn(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>> {
+        Ok(self.0.prepare_cached(sql)?.query_map(args, read)?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn setting(&self, name: &str) -> Result<i64> {
+        Ok(self.0.query_row("SELECT value FROM setting WHERE name=?", [name], |r| r.get(0)).optional()?.unwrap_or(0))
+    }
+
+    pub fn set_setting(&self, name: &str, value: i64) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO setting VALUES (?,?)", params![name, value])?;
+        Ok(())
+    }
+
+    pub fn profiles(&self) -> Result<Vec<Profile>> {
+        self.list("SELECT id, name FROM profile ORDER BY id", [], |r| Ok(Profile { id: r.get(0)?, name: r.get(1)? }))
+    }
+
+    pub fn add_profile(&self, name: &str) -> Result<()> {
+        self.0.execute("INSERT INTO profile (name) VALUES (?)", [name])?;
+        Ok(())
+    }
+
+    pub fn delete_profile(&mut self, id: i64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("DELETE FROM favorite WHERE profile=?", [id])?;
+        tx.execute("DELETE FROM progress WHERE profile=?", [id])?;
+        tx.execute("DELETE FROM profile WHERE id=?", [id])?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn playlists(&self) -> Result<Vec<Playlist>> {
+        self.list(
+            "SELECT id, name, is_xtream, source, username, password, epg_url, refreshed, epg_refreshed FROM playlist ORDER BY id",
+            [],
+            |r| {
+                Ok(Playlist {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    is_xtream: r.get(2)?,
+                    source: r.get(3)?,
+                    username: r.get(4)?,
+                    password: r.get(5)?,
+                    epg_url: r.get(6)?,
+                    refreshed: r.get(7)?,
+                    epg_refreshed: r.get(8)?,
+                })
+            },
+        )
+    }
+
+    /// Stores the playlist and replaces all its items, or changes nothing at all.
+    pub fn save_playlist(&mut self, p: &mut Playlist, items: &[Item]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        let id = (p.id != 0).then_some(p.id);
+        tx.execute(
+            "INSERT INTO playlist (id, name, is_xtream, source, username, password, epg_url, refreshed, epg_refreshed) VALUES (?,?,?,?,?,?,?,?,?)
+             ON CONFLICT (id) DO UPDATE SET epg_url=excluded.epg_url, refreshed=excluded.refreshed",
+            params![id, p.name, p.is_xtream, p.source, p.username, p.password, p.epg_url, p.refreshed, p.epg_refreshed],
+        )?;
+        let id = id.unwrap_or_else(|| tx.last_insert_rowid());
+        tx.execute("DELETE FROM item WHERE playlist=?", [id])?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO item (playlist, kind, key, name, search_name, grp, logo, url, tvg_id, remote_id, description) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            )?;
+            for i in items {
+                insert.execute(params![
+                    id, i.kind as i64, make_key(id, i), i.name, normalize(&i.name), i.group, i.logo, i.url, i.tvg_id, i.remote_id, i.description
+                ])?;
+            }
+        }
+        tx.commit()?;
+        p.id = id;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&mut self, id: i64) -> Result<()> {
+        // Ids are never reused (AUTOINCREMENT), and every key starts with one.
+        let prefix = format!("{id}|");
+        let tx = self.0.transaction()?;
+        for table in ["favorite", "progress"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE substr(key, 1, ?)=?"), params![prefix.len() as i64, prefix])?;
+        }
+        for table in ["program", "item"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE playlist=?"), [id])?;
+        }
+        tx.execute("DELETE FROM playlist WHERE id=?", [id])?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn find(&self, q: &Query, offset: usize, limit: usize) -> Result<Vec<Item>> {
+        let mut sql = format!("SELECT {ITEM_COLUMNS} FROM item i ");
+        let mut args: Vec<Value> = vec![];
+        if q.filter != Filter::All {
+            let table = if q.filter == Filter::Favorites { "favorite" } else { "progress" };
+            sql += &format!("JOIN {table} x ON x.key=i.key AND x.profile=? ");
+            args.push(q.profile.into());
+        }
+        sql += "WHERE i.playlist=? AND i.kind=? ";
+        args.extend([q.playlist.into(), (q.kind as i64).into()]);
+        if let Some(group) = q.group {
+            sql += "AND i.grp=? ";
+            args.push(group.to_owned().into());
+        }
+        let search = normalize(q.search);
+        if !search.is_empty() {
+            sql += "AND instr(i.search_name, ?)>0 ";
+            args.push(search.clone().into());
+        }
+        // Without a search the provider's own order is kept.
+        sql += match (q.filter, search.is_empty()) {
+            (Filter::Recent, _) => "ORDER BY x.watched DESC, i.id ",
+            (_, false) => "ORDER BY i.search_name, i.id ",
+            _ => "ORDER BY i.id ",
+        };
+        sql += "LIMIT ? OFFSET ?";
+        args.extend([(limit as i64).into(), (offset as i64).into()]);
+        self.list(&sql, params_from_iter(args), read_item)
+    }
+
+    pub fn groups(&self, playlist: i64, kind: Kind) -> Result<Vec<String>> {
+        self.list("SELECT DISTINCT grp FROM item WHERE playlist=? AND kind=? AND grp<>'' ORDER BY grp", params![playlist, kind as i64], |r| r.get(0))
+    }
+
+    /// Live channels that have at least one programme in the guide.
+    pub fn with_guide(&self, playlist: i64) -> Result<Vec<Item>> {
+        self.list(
+            &format!(
+                "SELECT {ITEM_COLUMNS} FROM item i WHERE i.playlist=?1 AND i.kind=0
+                 AND lower(i.tvg_id) IN (SELECT DISTINCT tvg_id FROM program WHERE playlist=?1) ORDER BY i.id"
+            ),
+            [playlist],
+            read_item,
+        )
+    }
+
+    pub fn wanted_ids(&self, playlist: i64) -> Result<HashSet<String>> {
+        let ids: Vec<String> =
+            self.list("SELECT DISTINCT tvg_id FROM item WHERE playlist=? AND kind=0 AND tvg_id<>''", [playlist], |r| r.get(0))?;
+        Ok(ids.iter().map(|id| id.to_ascii_lowercase()).collect())
+    }
+
+    pub fn replace_guide(&mut self, playlist: i64, programs: &[Program]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("DELETE FROM program WHERE playlist=?", [playlist])?;
+        {
+            let mut insert = tx.prepare("INSERT INTO program VALUES (?,?,?,?,?,?)")?;
+            for p in programs {
+                insert.execute(params![playlist, p.tvg_id, p.start, p.end, p.title, p.description])?;
+            }
+        }
+        tx.execute("UPDATE playlist SET epg_refreshed=? WHERE id=?", params![now(), playlist])?;
+        Ok(tx.commit()?)
+    }
+
+    /// Title of the current programme per channel id.
+    pub fn on_now(&self, playlist: i64, at: i64) -> Result<HashMap<String, String>> {
+        let rows: Vec<(String, String)> = self.list(
+            "SELECT tvg_id, title FROM program WHERE playlist=?1 AND start<=?2 AND end>?2",
+            params![playlist, at],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(rows.into_iter().collect())
+    }
+
+    pub fn programs(&self, playlist: i64, tvg_id: &str, from: i64, to: i64) -> Result<Vec<Program>> {
+        self.list(
+            "SELECT tvg_id, start, end, title, description FROM program WHERE playlist=? AND tvg_id=? AND start<? AND end>? ORDER BY start",
+            params![playlist, tvg_id.to_ascii_lowercase(), to, from],
+            read_program,
+        )
+    }
+
+    pub fn favorites(&self, profile: i64) -> Result<HashSet<String>> {
+        Ok(self.list("SELECT key FROM favorite WHERE profile=?", [profile], |r| r.get(0))?.into_iter().collect())
+    }
+
+    pub fn set_favorite(&self, profile: i64, key: &str, on: bool) -> Result<()> {
+        let sql = if on { "INSERT OR IGNORE INTO favorite VALUES (?,?)" } else { "DELETE FROM favorite WHERE profile=? AND key=?" };
+        self.0.execute(sql, params![profile, key])?;
+        Ok(())
+    }
+
+    /// Where to resume, in milliseconds. The last 5% counts as finished, so it starts over.
+    pub fn resume_position(&self, profile: i64, key: &str) -> Result<i64> {
+        let found: Option<(i64, i64)> = self
+            .0
+            .query_row("SELECT position, duration FROM progress WHERE profile=? AND key=?", params![profile, key], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?;
+        Ok(found.filter(|(position, duration)| position * 100 < duration * 95).map_or(0, |(position, _)| position))
+    }
+
+    pub fn save_progress(&self, profile: i64, key: &str, position: i64, duration: i64) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO progress VALUES (?,?,?,?,?)",
+            params![profile, key, position, duration, chrono::Utc::now().timestamp_millis()],
+        )?;
+        Ok(())
+    }
+}

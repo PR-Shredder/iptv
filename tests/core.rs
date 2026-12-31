@@ -1,0 +1,205 @@
+use flate2::{Compression, write::GzEncoder};
+use kijkluik::db::{Db, Filter, Item, Kind, Playlist, Query, now};
+use kijkluik::{import, m3u, xtream};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+const M3U: &str = "\u{feff}#EXTM3U x-tvg-url=\"BASE/gids.xml.gz,http://epg.test/b.xml\"\r
+#EXTINF:-1 tvg-id=\"een.nl\" tvg-logo=\"http://img.test/1.png\" group-title=\"Nieuws, sport\",Café Eén, extra\r
+#EXTVLCOPT:network-caching=1000\r
+http://tv.test/live/1.m3u8\r
+#EXTINF:-1 tvg-logo=\"file:///etc/passwd\",Camera\r
+#EXTGRP:Buiten\r
+rtsp://cam.test/stream\r
+#EXTINF:-1,Kwaad\r
+file:///etc/passwd\r
+#EXTINF:5400,Film Zonder Naam\r
+http://tv.test/movie/a/b/9.mkv\r
+#EXTINF:0,Serie S01 E02\r
+http://tv.test/x/10.mp4\r
+";
+
+type Pages = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
+/// A tiny web server; unknown paths give 404.
+fn serve() -> (String, Pages) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let pages = Pages::default();
+    let shared = pages.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let path = lines.next().unwrap().unwrap().split(' ').nth(1).unwrap().to_owned();
+            while !lines.next().unwrap().unwrap().is_empty() {}
+            let body = shared.lock().unwrap().get(&path).cloned();
+            let status = if body.is_some() { "200 OK" } else { "404 Not Found" };
+            let body = body.unwrap_or_default();
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    (base, pages)
+}
+
+fn open(name: &str) -> Db {
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(dir.join(format!("{name}.db{suffix}")));
+    }
+    Db::open(&dir.join(format!("{name}.db"))).unwrap()
+}
+
+fn import_m3u(db: &mut Db) -> (Playlist, String, Pages) {
+    let (base, pages) = serve();
+    pages.lock().unwrap().insert("/lijst.m3u".into(), M3U.replace("BASE", &base).into_bytes());
+    let mut playlist = Playlist { name: "test".into(), source: format!("{base}/lijst.m3u"), ..Default::default() };
+    assert_eq!(import::import_playlist(db, &mut playlist).unwrap(), 4);
+    (playlist, base, pages)
+}
+
+fn live(playlist: &Playlist) -> Query<'static> {
+    Query { playlist: playlist.id, profile: 1, kind: Kind::Live, search: "", group: None, filter: Filter::All }
+}
+
+fn names(items: &[Item]) -> Vec<&str> {
+    items.iter().map(|i| i.name.as_str()).collect()
+}
+
+#[test]
+fn parses_m3u() {
+    let (items, epg) = m3u::parse(M3U.replace("BASE", "http://epg.test").as_bytes()).unwrap();
+    assert_eq!(epg.as_deref(), Some("http://epg.test/gids.xml.gz"));
+    assert_eq!(names(&items), ["Café Eén, extra", "Camera", "Film Zonder Naam", "Serie S01 E02"]);
+    assert_eq!(items.iter().map(|i| i.kind).collect::<Vec<_>>(), [Kind::Live, Kind::Live, Kind::Movie, Kind::Series]);
+    assert_eq!(items.iter().map(|i| i.group.as_str()).collect::<Vec<_>>(), ["Nieuws, sport", "Buiten", "", ""]);
+    assert_eq!(items[0].tvg_id.as_deref(), Some("een.nl"));
+    assert_eq!(items[1].logo, None);
+}
+
+#[test]
+fn rejects_a_single_hls_stream() {
+    assert!(m3u::parse(&b"#EXTM3U\n#EXT-X-VERSION:3\nseg.ts"[..]).is_err());
+}
+
+#[test]
+fn checks_typed_addresses() {
+    assert_eq!(import::normalize_url(" server.nl:8080/ ").unwrap(), "http://server.nl:8080");
+    assert!(import::normalize_url("file:///etc/passwd").is_err());
+    assert!(import::normalize_url("").is_err());
+}
+
+#[test]
+fn searches_and_keeps_favorites_after_refresh() {
+    let mut db = open("favorites");
+    let (mut playlist, ..) = import_m3u(&mut db);
+    let found = db.find(&Query { search: "CAFE een", ..live(&playlist) }, 0, 10).unwrap();
+    assert_eq!(names(&found), ["Café Eén, extra"]);
+    assert_eq!(names(&db.find(&Query { group: Some("Buiten"), ..live(&playlist) }, 0, 10).unwrap()), ["Camera"]);
+    assert_eq!(db.groups(playlist.id, Kind::Live).unwrap(), ["Buiten", "Nieuws, sport"]);
+
+    db.set_favorite(1, &found[0].key, true).unwrap();
+    db.set_favorite(1, &found[0].key, true).unwrap();
+    import::import_playlist(&mut db, &mut playlist).unwrap();
+    let favorites = |profile| db.find(&Query { filter: Filter::Favorites, profile, ..live(&playlist) }, 0, 10).unwrap();
+    assert_eq!(names(&favorites(1)), ["Café Eén, extra"]);
+    assert!(favorites(2).is_empty());
+
+    db.delete_playlist(playlist.id).unwrap();
+    assert!(db.favorites(1).unwrap().is_empty());
+    assert!(db.find(&live(&playlist), 0, 10).unwrap().is_empty());
+}
+
+#[test]
+fn failed_refresh_keeps_channels() {
+    let mut db = open("failed");
+    let (mut playlist, _, pages) = import_m3u(&mut db);
+    pages.lock().unwrap().insert("/lijst.m3u".into(), b"<html>storing</html>".to_vec());
+    assert!(import::import_playlist(&mut db, &mut playlist).is_err());
+    pages.lock().unwrap().clear();
+    let error = import::import_playlist(&mut db, &mut playlist).unwrap_err();
+    assert_eq!(error.to_string(), "De server gaf een fout terug (404).");
+    assert_eq!(db.find(&live(&playlist), 0, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn imports_gzipped_guide() {
+    let mut db = open("guide");
+    let (playlist, _, pages) = import_m3u(&mut db);
+    let at = |hours: i64| chrono::DateTime::from_timestamp(now() + hours * 3600, 0).unwrap().format("%Y%m%d%H%M%S +0000").to_string();
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE tv SYSTEM "xmltv.dtd">
+        <tv><channel id="EEN.nl"><display-name>Een</display-name></channel>
+        <programme start="{}" stop="{}" channel="EEN.nl"><title lang="nl">Journaal &amp; weer</title><sub-title>x</sub-title><desc>Uitleg</desc><credits><actor>A</actor></credits></programme>
+        <programme start="{}" stop="{}" channel="EEN.nl"><title>Straks</title></programme>
+        <programme start="{}" stop="{}" channel="onbekend"><title>Nee</title></programme>
+        <programme start="{}" stop="{}" channel="EEN.nl"><title>Te ver</title></programme></tv>"#,
+        at(-1), at(1), at(1), at(2), at(-1), at(1), at(500), at(501)
+    );
+    let mut gzip = GzEncoder::new(vec![], Compression::fast());
+    gzip.write_all(xml.as_bytes()).unwrap();
+    pages.lock().unwrap().insert("/gids.xml.gz".into(), gzip.finish().unwrap());
+
+    assert_eq!(import::import_guide(&mut db, &playlist).unwrap(), 2);
+    assert_eq!(db.on_now(playlist.id, now()).unwrap()["een.nl"], "Journaal & weer");
+    let programs = db.programs(playlist.id, "een.NL", now() - 86_400, now() + 86_400).unwrap();
+    assert_eq!(programs.iter().map(|p| (p.title.as_str(), p.description.as_str())).collect::<Vec<_>>(), [("Journaal & weer", "Uitleg"), ("Straks", "")]);
+    assert_eq!(names(&db.with_guide(playlist.id).unwrap()), ["Café Eén, extra"]);
+}
+
+#[test]
+fn xtream_login_channels_and_episodes() {
+    let (base, pages) = serve();
+    let page = |action: &str, json: &str| {
+        pages.lock().unwrap().insert(format!("/player_api.php?username=jan&password=p%26w{action}"), json.as_bytes().to_vec());
+    };
+    page("", r#"{"user_info":{"auth":1,"status":"Active"}}"#);
+    page("&action=get_live_categories", r#"[{"category_id":"3","category_name":"Sport"}]"#);
+    page("&action=get_live_streams", r#"[{"stream_id":7,"name":"Sport 1","category_id":3,"epg_channel_id":null}]"#);
+    page("&action=get_vod_categories", "[]");
+    page("&action=get_vod_streams", r#"[{"stream_id":"8","name":"Film","container_extension":"mkv"}]"#);
+    page("&action=get_series_categories", "{}");
+    page("&action=get_series", r#"[{"series_id":9,"name":"Serie","plot":"Verhaal"}]"#);
+    page(
+        "&action=get_series_info&series_id=9",
+        r#"{"episodes":{"10":[{"id":"91","title":"Slot","season":10}],"2":[{"id":"90","title":"Begin","season":2,"container_extension":"mp4","info":[]}]}}"#,
+    );
+    let mut db = open("xtream");
+    let mut playlist =
+        Playlist { is_xtream: true, source: base.clone(), username: "jan".into(), password: "p&w".into(), ..Default::default() };
+
+    assert_eq!(import::import_playlist(&mut db, &mut playlist).unwrap(), 3);
+    let channel = &db.find(&live(&playlist), 0, 10).unwrap()[0];
+    assert_eq!((channel.group.as_str(), channel.url.as_str()), ("Sport", &*format!("{base}/live/jan/p%26w/7.m3u8")));
+    let series = &db.find(&Query { kind: Kind::Series, ..live(&playlist) }, 0, 10).unwrap()[0];
+    let episodes = xtream::episodes(&playlist, series).unwrap();
+    assert_eq!(names(&episodes), ["Begin", "Slot"]);
+    assert_eq!((episodes[0].group.as_str(), episodes[0].url.as_str()), ("Seizoen 2", &*format!("{base}/series/jan/p%26w/90.mp4")));
+
+    page("", r#"{"user_info":{"auth":0}}"#);
+    assert!(import::import_playlist(&mut db, &mut playlist).is_err());
+}
+
+#[test]
+fn progress_resumes_until_finished() {
+    let db = open("progress");
+    db.save_progress(1, "a", 5000, 10000).unwrap();
+    assert_eq!(db.resume_position(1, "a").unwrap(), 5000);
+    db.save_progress(1, "a", 9900, 10000).unwrap();
+    assert_eq!(db.resume_position(1, "a").unwrap(), 0);
+    assert_eq!(db.resume_position(2, "a").unwrap(), 0);
+}
+
+#[test]
+fn searches_50000_channels_quickly() {
+    let mut db = open("large");
+    let items: Vec<_> = (0..50_000).map(|i| Item { name: format!("Zender {i}"), url: format!("http://t/{i}"), ..Default::default() }).collect();
+    let mut playlist = Playlist::default();
+    db.save_playlist(&mut playlist, &items).unwrap();
+    let start = std::time::Instant::now();
+    assert_eq!(db.find(&Query { search: "zender 49999", ..live(&playlist) }, 0, 100).unwrap().len(), 1);
+    assert!(start.elapsed().as_millis() < 500, "Zoeken duurde {:?}", start.elapsed());
+}

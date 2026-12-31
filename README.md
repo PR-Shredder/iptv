@@ -1,110 +1,102 @@
 # Kijkluik
 
-Mediaspeler voor je eigen IPTV-afspeellijsten, voor Windows en Android. Eén codebase in .NET MAUI (C#, .NET 9).
+Een mediaspeler voor je eigen IPTV-afspeellijsten, volledig in Rust, voor Windows en Android. Eén codebase, eigen naam en vormgeving.
 
-> **Status:** in ontwikkeling. De kern is getest en de Android-app bouwt. De schermen en het afspelen zijn nog niet op een toestel getest, en de Windows-versie is nog niet gebouwd.
-
-De app bevat geen zenders, streams of afspeellijsten. Je voegt zelf een bron toe waarvoor je de rechten hebt.
+De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe waar je recht op hebt.
 
 ## Wat de app kan
 
-- Afspeellijsten: M3U/M3U8 via adres of bestand, en Xtream Codes (live, films, series)
-- Zoeken, filteren op categorie, favorieten en recent bekeken
-- Afspelen met LibVLC: HLS, MPEG-TS, mp4, mkv en RTSP
-- Programmagids (XMLTV, ook `.gz`) per dag, plus "nu op" in de zenderlijst
-- Films en series met poster, omschrijving en verder kijken
-- Meerdere afspeellijsten, en profielen met eigen favorieten en kijkvoortgang
+- M3U- en M3U8-lijsten van een internetadres of uit een bestand, en Xtream Codes-accounts met live-tv, films en series.
+- Zenderlijst met zoeken (hoofdletters en accenten maken niet uit), categorieën, favorieten en recent bekeken.
+- Live-tv (HLS), films (mp4, mkv) en RTSP, afgespeeld door VLC.
+- Programmagids (XMLTV, ook gecomprimeerd) van gisteren tot en met drie dagen vooruit.
+- Films en series met poster en beschrijving. Je kijkt verder waar je gebleven was.
+- Meerdere afspeellijsten en profielen. Elk profiel heeft eigen favorieten en kijkvoortgang.
 
 ## Een afspeellijst toevoegen
 
-1. Open **Beheer** en kies **Afspeellijst toevoegen**.
-2. Kies de soort:
-   - **M3U via internetadres**: plak het adres van je aanbieder.
-   - **M3U-bestand op dit apparaat**: de app bewaart een eigen kopie van het bestand.
-   - **Xtream Codes**: vul serveradres met poort, gebruikersnaam en wachtwoord in.
-3. Een gidsadres (XMLTV) is meestal niet nodig: de app gebruikt het adres uit de M3U of van de Xtream-server.
+1. Kies **Beheer** en dan **Afspeellijst toevoegen**.
+2. Kies het soort lijst:
+   - **M3U-adres**: plak het adres van je aanbieder.
+   - **M3U-bestand**: kies een `.m3u`- of `.m3u8`-bestand. De app bewaart een eigen kopie. Op Android zet je het bestand eerst via USB in `Android/data/nl.kijkluik.app/files`; daarna staat het in de lijst.
+   - **Xtream Codes**: vul serveradres (met poort), gebruikersnaam en wachtwoord in.
+3. Heeft je lijst geen gids? Vul dan zelf het XMLTV-adres in.
+4. Kies **Toevoegen**.
 
-De gids koppelt programma's aan zenders via `tvg-id`. Zenders zonder `tvg-id` krijgen geen gids.
+De gids ververst zichzelf bij het starten als hij ouder is dan 12 uur. De zenders vernieuw je met de knop naast de lijst bij **Beheer**.
 
 ## Bouwen
 
-Nodig: [.NET 9 SDK](https://dotnet.microsoft.com/download/dotnet/9.0).
+Je hebt [Rust](https://rustup.rs) 1.95 of nieuwer nodig. De bouwscripts halen VLC op bij NuGet; dat hoef je niet zelf te doen.
 
-### Windows
+### Windows (x64)
 
-Vereist Windows 10 (1809) of nieuwer, 64-bit.
-
-```powershell
-dotnet workload install maui
-dotnet run --project Kijkluik -f net9.0-windows10.0.19041.0
-```
-
-Of open `Kijkluik.sln` in Visual Studio 2022 met de workload *.NET Multi-platform App UI* en kies **Windows Machine**.
-
-Een uitvoerbare map maken (zonder MSIX):
+Installeer de *Build Tools for Visual Studio* met "Desktopontwikkeling met C++" en daarna:
 
 ```powershell
-dotnet publish Kijkluik -f net9.0-windows10.0.19041.0 -c Release -p:WindowsAppSDKSelfContained=true --self-contained
+powershell -ExecutionPolicy Bypass -File windows\build.ps1
 ```
 
-### Android
+De app staat in `target\Kijkluik\`, met VLC in de map `libvlc` ernaast. Er is geen installatie nodig: start `kijkluik.exe` of zip de hele map.
 
-Vereist Android 5.0 (API 21) of nieuwer. De eerste keer de Android SDK en JDK installeren:
+### Android (8.0 of nieuwer)
+
+Nodig: Linux, macOS of WSL met JDK 17, `curl`, `zip` en `unzip`, en de Android-SDK met NDK:
 
 ```bash
-dotnet workload install maui-android
-dotnet build Kijkluik -f net9.0-android -t:InstallAndroidDependencies -p:AndroidSdkDirectory=<map>/android-sdk -p:JavaSdkDirectory=<map>/jdk -p:AcceptAndroidSDKLicenses=true
+sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.2.12479018"
+rustup target add aarch64-linux-android
+export ANDROID_HOME=<map van de SDK>
+android/build.sh
+adb install -r target/kijkluik.apk
 ```
 
-Met een aangesloten toestel (USB-foutopsporing aan):
+`android/build.sh aarch64 armv7 x86_64` bouwt ook voor oudere toestellen en de emulator; voeg die doelen eerst toe met `rustup target add`.
+
+Het script ondertekent met je lokale debugsleutel. Zet voor een eigen sleutel `KIJKLUIK_KEYSTORE` en `KIJKLUIK_KEYSTORE_PASSWORD`.
+
+### Linux, om te ontwikkelen
 
 ```bash
-dotnet build Kijkluik -f net9.0-android -t:Run
+sudo apt install libvlc5 vlc-plugin-base
+cargo run
+cargo test
 ```
 
-Een APK maken:
+## Toetsen
 
-```bash
-dotnet publish Kijkluik -f net9.0-android -c Release -p:AndroidPackageFormat=apk
-```
-
-Geef de paden van SDK en JDK mee zoals hierboven als `dotnet` ze niet vindt. Onderteken een uitgave met je [eigen sleutel](https://learn.microsoft.com/dotnet/maui/android/deployment/publish-cli).
-
-### Tests
-
-```bash
-dotnet test Kijkluik.Tests
-```
-
-## Pakketten en native bibliotheken
-
-NuGet haalt alles op, inclusief de native VLC-bestanden.
-
-| Pakket | Waarvoor | Licentie |
-| --- | --- | --- |
-| Microsoft.Maui.Controls | UI | MIT |
-| CommunityToolkit.Mvvm | MVVM | MIT |
-| Microsoft.Extensions.Http | IHttpClientFactory | MIT |
-| sqlite-net-pcl | Opslag | MIT |
-| LibVLCSharp.MAUI | Videoweergave | LGPL 2.1+ |
-| VideoLAN.LibVLC.Android | libvlc voor arm64 en x64 | LGPL 2.1+ |
-| VideoLAN.LibVLC.Windows | libvlc voor x64 | LGPL 2.1+ |
-
-Iconen: Font Awesome Free (lettertype onder OFL 1.1, zie `licenses/FontAwesome.txt`). Tekst: Open Sans (OFL 1.1).
+| Toets | Doet |
+| --- | --- |
+| Tab, Enter | Door de app lopen en kiezen |
+| Esc | Terug, of volledig scherm uit |
+| Spatie | Pauzeren of verder |
+| Pijl links, rechts | 10 seconden terug of vooruit |
+| F of F11 | Volledig scherm (in de speler) |
 
 ## Indeling
 
-- `Kijkluik.Core`: datamodel, SQLite-repositories, M3U-, Xtream- en XMLTV-verwerking. Zonder UI, dus los te testen.
-- `Kijkluik`: MAUI Shell, viewmodels en schermen. Platformcode staat in `Platforms/<platform>`; de speler gebruikt daar partial classes.
-- `Kijkluik.Tests`: tests voor de kern.
-
-## Toetsen in de speler (Windows)
-
-Spatie: pauze. Pijl links/rechts: 10 seconden terug/vooruit. F of F11: volledig scherm. Esc: terug.
+| Bestand | Inhoud |
+| --- | --- |
+| `src/db.rs` | Datamodel en SQLite |
+| `src/m3u.rs`, `xtream.rs`, `xmltv.rs` | Lezen van lijsten, accounts en gidsen |
+| `src/import.rs` | Ophalen en opslaan |
+| `src/vlc.rs` | Koppeling met libvlc |
+| `src/player.rs`, `app.rs` | Afspeelscherm en de overige schermen |
+| `src/platform.rs` | Verschillen tussen Windows en Android |
+| `tests/core.rs` | Tests, met een kleine nagebootste server |
 
 ## Goed om te weten
 
-- `net9.0` in plaats van `net8.0`: LibVLCSharp.MAUI levert de Android- en Windows-weergave alleen voor .NET 9 en 10. De ondersteuning van Microsoft voor .NET 8 en 9 stopte op 10 november 2026.
-- De app staat onversleuteld `http` toe, omdat veel aanbieders niets anders hebben.
-- Wachtwoorden van Xtream staan leesbaar in de database, in de privémap van de app. Android-back-ups zijn daarom uitgeschakeld.
-- Google Play eist ondersteuning voor geheugenpagina's van 16 KB. De gebruikte `VideoLAN.LibVLC.Android` 3.6.5 heeft die nog niet; op toestellen zelf installeren kan wel.
+- Films worden niet gedownload en opnemen kan niet.
+- Beeld boven Full HD wordt verkleind naar Full HD, omdat elk beeld via de processor naar het scherm gaat.
+- Op Android stopt het afspelen als je de app verlaat, en gaat het verder als je terugkomt.
+- Wachtwoorden van Xtream-accounts staan onversleuteld in de app-map op je apparaat. Veel aanbieders gebruiken `http`, dus ook onderweg zijn ze dan leesbaar.
+- Google Play vraagt om bibliotheken met 16 KB-pagina's. De gebruikte VLC-versie voor Android (3.6.5) heeft die niet; zelf installeren kan wel.
+
+## Licenties van onderdelen
+
+- Video: [libvlc](https://www.videolan.org/vlc/libvlc.html), LGPL 2.1 of later. Los meegeleverd en dus te vervangen.
+- Interface: [egui](https://github.com/emilk/egui), MIT of Apache 2.0.
+- Iconen: Font Awesome Free, lettertype onder OFL 1.1 (`licenses/FontAwesome.txt`).
+- Tekst: Open Sans, OFL 1.1.
+- Overige Rust-pakketten staan in `Cargo.toml`.
