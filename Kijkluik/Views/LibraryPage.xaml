@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:app="clr-namespace:Kijkluik"
+             xmlns:vm="clr-namespace:Kijkluik.ViewModels"
+             x:Class="Kijkluik.Views.LibraryPage"
+             x:DataType="vm:LibraryViewModel">
+    <ContentPage.Resources>
+        <DataTemplate x:Key="ChannelRow" x:DataType="vm:ChannelItem">
+            <Grid ColumnDefinitions="52,*,48" ColumnSpacing="12" Padding="16,8" HeightRequest="64">
+                <Image Source="{Binding Channel.LogoUrl}" WidthRequest="48" HeightRequest="40" Aspect="AspectFit" />
+                <VerticalStackLayout Grid.Column="1" VerticalOptions="Center">
+                    <Label Text="{Binding Channel.Name}" FontSize="16" LineBreakMode="TailTruncation" MaxLines="1" />
+                    <Label Text="{Binding NowPlaying}" FontSize="13" TextColor="{StaticResource Gray300}" LineBreakMode="TailTruncation" MaxLines="1"
+                           IsVisible="{Binding NowPlaying, Converter={StaticResource HasText}}" />
+                </VerticalStackLayout>
+                <Button Grid.Column="2" Style="{StaticResource StarButton}"
+                        Command="{Binding ToggleFavoriteCommand, Source={RelativeSource AncestorType={x:Type vm:LibraryViewModel}}, x:DataType=vm:LibraryViewModel}"
+                        CommandParameter="{Binding .}" />
+            </Grid>
+        </DataTemplate>
+        <DataTemplate x:Key="PosterCell" x:DataType="vm:ChannelItem">
+            <Grid RowDefinitions="*,Auto" Padding="8" HeightRequest="270">
+                <Border Stroke="Transparent" StrokeShape="RoundRectangle 6" BackgroundColor="{StaticResource Gray900}">
+                    <Grid>
+                        <Label Text="{x:Static app:Icons.Film}" FontFamily="Icons" FontSize="30" TextColor="{StaticResource Gray600}"
+                               HorizontalOptions="Center" VerticalOptions="Center" />
+                        <Image Source="{Binding Channel.LogoUrl}" Aspect="AspectFill" />
+                    </Grid>
+                </Border>
+                <Button Style="{StaticResource StarButton}" HorizontalOptions="End" VerticalOptions="Start"
+                        Command="{Binding ToggleFavoriteCommand, Source={RelativeSource AncestorType={x:Type vm:LibraryViewModel}}, x:DataType=vm:LibraryViewModel}"
+                        CommandParameter="{Binding .}" />
+                <Label Grid.Row="1" Text="{Binding Channel.Name}" FontSize="14" Margin="2,6,2,0" HeightRequest="40" MaxLines="2" LineBreakMode="TailTruncation" />
+            </Grid>
+        </DataTemplate>
+    </ContentPage.Resources>
+
+    <Grid RowDefinitions="Auto,Auto,*">
+        <Grid ColumnDefinitions="3*,2*" ColumnSpacing="8" Padding="8,8,16,0">
+            <SearchBar x:Name="Search" Text="{Binding SearchText}" />
+            <Picker Grid.Column="1" ItemsSource="{Binding Groups}" SelectedItem="{Binding SelectedGroup}" Title="Categorie"
+                    SemanticProperties.Description="Categorie" VerticalOptions="Center" />
+        </Grid>
+
+        <HorizontalStackLayout Grid.Row="1" Spacing="8" Padding="16,8">
+            <Button Text="Alles" Style="{StaticResource FilterButton}" Command="{Binding SetFilterCommand}" CommandParameter="All">
+                <Button.Triggers><DataTrigger TargetType="Button" Binding="{Binding Filter}" Value="All"><Setter Property="BackgroundColor" Value="{StaticResource PrimaryDark}" /><Setter Property="TextColor" Value="{StaticResource PrimaryDarkText}" /></DataTrigger></Button.Triggers>
+            </Button>
+            <Button Text="Favorieten" Style="{StaticResource FilterButton}" Command="{Binding SetFilterCommand}" CommandParameter="Favorites">
+                <Button.Triggers><DataTrigger TargetType="Button" Binding="{Binding Filter}" Value="Favorites"><Setter Property="BackgroundColor" Value="{StaticResource PrimaryDark}" /><Setter Property="TextColor" Value="{StaticResource PrimaryDarkText}" /></DataTrigger></Button.Triggers>
+            </Button>
+            <Button Text="Recent" Style="{StaticResource FilterButton}" Command="{Binding SetFilterCommand}" CommandParameter="Recent">
+                <Button.Triggers><DataTrigger TargetType="Button" Binding="{Binding Filter}" Value="Recent"><Setter Property="BackgroundColor" Value="{StaticResource PrimaryDark}" /><Setter Property="TextColor" Value="{StaticResource PrimaryDarkText}" /></DataTrigger></Button.Triggers>
+            </Button>
+        </HorizontalStackLayout>
+
+        <CollectionView x:Name="List" Grid.Row="2" ItemsSource="{Binding Items}" SelectionMode="Single" SelectionChanged="OnSelected"
+                        ItemSizingStrategy="MeasureFirstItem" RemainingItemsThreshold="20" RemainingItemsThresholdReachedCommand="{Binding LoadMoreCommand}">
+            <CollectionView.EmptyView>
+                <VerticalStackLayout Padding="32" Spacing="16">
+                    <Label Text="{Binding EmptyText}" HorizontalTextAlignment="Center" TextColor="{StaticResource Gray300}" />
+                    <Button Text="Afspeellijst toevoegen" HorizontalOptions="Center" Command="{Binding AddPlaylistCommand}" IsVisible="{Binding NeedsPlaylist}" />
+                </VerticalStackLayout>
+            </CollectionView.EmptyView>
+        </CollectionView>
+    </Grid>
+</ContentPage>

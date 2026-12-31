@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:vm="clr-namespace:Kijkluik.ViewModels"
+             x:Class="Kijkluik.Views.AddPlaylistPage"
+             x:DataType="vm:AddPlaylistViewModel"
+             Title="Afspeellijst toevoegen">
+    <ScrollView>
+        <VerticalStackLayout Padding="16" Spacing="6" MaximumWidthRequest="560">
+            <Label Text="Soort" />
+            <Picker ItemsSource="{Binding Sources}" SelectedIndex="{Binding SourceIndex}" SemanticProperties.Description="Soort afspeellijst" />
+
+            <Label Text="Adres van de afspeellijst" IsVisible="{Binding IsUrl}" Margin="0,10,0,0" />
+            <Label Text="Serveradres, met poort" IsVisible="{Binding IsXtream}" Margin="0,10,0,0" />
+            <Entry Text="{Binding Address}" Keyboard="Url" IsVisible="{Binding IsFile, Converter={StaticResource Not}}" SemanticProperties.Description="Adres" />
+
+            <VerticalStackLayout IsVisible="{Binding IsXtream}" Spacing="6">
+                <Label Text="Gebruikersnaam" Margin="0,10,0,0" />
+                <Entry Text="{Binding Username}" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" SemanticProperties.Description="Gebruikersnaam" />
+                <Label Text="Wachtwoord" Margin="0,10,0,0" />
+                <Entry Text="{Binding Password}" IsPassword="True" SemanticProperties.Description="Wachtwoord" />
+            </VerticalStackLayout>
+
+            <HorizontalStackLayout IsVisible="{Binding IsFile}" Spacing="12" Margin="0,10,0,0">
+                <Button Text="Bestand kiezen" Command="{Binding PickFileCommand}" />
+                <Label Text="{Binding FileName}" VerticalOptions="Center" />
+            </HorizontalStackLayout>
+
+            <Label Text="Naam (mag leeg blijven)" Margin="0,10,0,0" />
+            <Entry Text="{Binding Name}" SemanticProperties.Description="Naam van de afspeellijst" />
+            <Label Text="Adres van de programmagids, XMLTV (mag leeg blijven)" Margin="0,10,0,0" />
+            <Entry Text="{Binding EpgAddress}" Keyboard="Url" SemanticProperties.Description="Adres van de programmagids" />
+
+            <Label Text="{Binding Error}" IsVisible="{Binding Error, Converter={StaticResource HasText}}" TextColor="{StaticResource ErrorText}" Margin="0,10,0,0" />
+            <Button Text="Toevoegen" Command="{Binding SaveCommand}" Margin="0,16,0,0" />
+            <HorizontalStackLayout IsVisible="{Binding IsBusy}" Spacing="12" Margin="0,12,0,0">
+                <ActivityIndicator IsRunning="{Binding IsBusy}" />
+                <Label Text="Zenders en gids ophalen…" VerticalOptions="Center" />
+            </HorizontalStackLayout>
+        </VerticalStackLayout>
+    </ScrollView>
+</ContentPage>

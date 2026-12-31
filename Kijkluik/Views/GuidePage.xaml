@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<ContentPage xmlns="http://schemas.microsoft.com/dotnet/2021/maui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml"
+             xmlns:app="clr-namespace:Kijkluik"
+             xmlns:core="clr-namespace:Kijkluik.Core;assembly=Kijkluik.Core"
+             xmlns:vm="clr-namespace:Kijkluik.ViewModels"
+             x:Class="Kijkluik.Views.GuidePage"
+             x:DataType="vm:GuideViewModel"
+             Title="Gids">
+    <Grid RowDefinitions="Auto,*" ColumnDefinitions="2*,3*">
+        <Grid Grid.ColumnSpan="2" ColumnDefinitions="48,*,48,Auto" Padding="8" ColumnSpacing="8">
+            <Button Style="{StaticResource IconButton}" Text="{x:Static app:Icons.Left}" Command="{Binding PreviousDayCommand}" SemanticProperties.Description="Vorige dag" />
+            <Label Grid.Column="1" Text="{Binding DayText}" FontSize="18" FontFamily="OpenSansSemibold" HorizontalOptions="Center" VerticalOptions="Center" />
+            <Button Grid.Column="2" Style="{StaticResource IconButton}" Text="{x:Static app:Icons.Right}" Command="{Binding NextDayCommand}" SemanticProperties.Description="Volgende dag" />
+            <Button Grid.Column="3" Text="Kijk live" Command="{Binding WatchCommand}" />
+        </Grid>
+        <CollectionView Grid.Row="1" ItemsSource="{Binding ChannelList}" SelectedItem="{Binding SelectedChannel}" SelectionMode="Single" ItemSizingStrategy="MeasureFirstItem">
+            <CollectionView.ItemTemplate>
+                <DataTemplate x:DataType="core:Channel">
+                    <Grid Padding="12,0" HeightRequest="52">
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="Selected">
+                                    <VisualState.Setters><Setter Property="BackgroundColor" Value="{StaticResource Gray600}" /></VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <Label Text="{Binding Name}" VerticalOptions="Center" MaxLines="2" LineBreakMode="TailTruncation" />
+                    </Grid>
+                </DataTemplate>
+            </CollectionView.ItemTemplate>
+        </CollectionView>
+        <CollectionView Grid.Row="1" Grid.Column="1" ItemsSource="{Binding Programs}">
+            <CollectionView.EmptyView>
+                <Label Text="Geen programma's voor deze dag." Padding="16" TextColor="{StaticResource Gray300}" />
+            </CollectionView.EmptyView>
+            <CollectionView.ItemTemplate>
+                <DataTemplate x:DataType="vm:ProgramItem">
+                    <VerticalStackLayout Padding="16,10" Spacing="2">
+                        <Label Text="{Binding Time}" FontSize="13" TextColor="{StaticResource Gray300}" />
+                        <Label Text="{Binding Title}" FontSize="16">
+                            <Label.Triggers><DataTrigger TargetType="Label" Binding="{Binding IsNow}" Value="True"><Setter Property="TextColor" Value="{StaticResource PrimaryDark}" /></DataTrigger></Label.Triggers>
+                        </Label>
+                        <Label Text="{Binding Description}" FontSize="13" TextColor="{StaticResource Gray200}" MaxLines="4" LineBreakMode="TailTruncation"
+                               IsVisible="{Binding Description, Converter={StaticResource HasText}}" />
+                    </VerticalStackLayout>
+                </DataTemplate>
+            </CollectionView.ItemTemplate>
+        </CollectionView>
+        <Grid Grid.RowSpan="2" Grid.ColumnSpan="2" IsVisible="{Binding IsEmpty}" BackgroundColor="{StaticResource OffBlack}">
+            <Label Text="Geen programmagids voor deze afspeellijst. Vernieuw de lijst bij Beheer, of voeg hem opnieuw toe met een XMLTV-adres."
+                   Padding="32" HorizontalTextAlignment="Center" VerticalOptions="Center" TextColor="{StaticResource Gray300}" />
+        </Grid>
+    </Grid>
+</ContentPage>
