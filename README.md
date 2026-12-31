@@ -1,4 +1,4 @@
-# Kijkluik
+# Mijn IPTV
 
 Een mediaspeler voor je eigen IPTV-afspeellijsten, volledig in Rust, voor Windows en Android. Eén codebase, eigen naam en vormgeving.
 
@@ -18,7 +18,7 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 1. Kies **Beheer** en dan **Afspeellijst toevoegen**.
 2. Kies het soort lijst:
    - **M3U-adres**: plak het adres van je aanbieder.
-   - **M3U-bestand**: kies een `.m3u`- of `.m3u8`-bestand. De app bewaart een eigen kopie. Op Android zet je het bestand eerst via USB in `Android/data/nl.kijkluik.app/files`; daarna staat het in de lijst.
+   - **M3U-bestand**: kies een `.m3u`- of `.m3u8`-bestand. De app bewaart een eigen kopie. Op Android zet je het bestand eerst via USB in `Android/data/nl.mijniptv.app/files`; daarna staat het in de lijst.
    - **Xtream Codes**: vul serveradres (met poort), gebruikersnaam en wachtwoord in.
 3. Heeft je lijst geen gids? Vul dan zelf het XMLTV-adres in.
 4. Kies **Toevoegen**.
@@ -37,7 +37,7 @@ Installeer de *Build Tools for Visual Studio* met "Desktopontwikkeling met C++" 
 powershell -ExecutionPolicy Bypass -File windows\build.ps1
 ```
 
-De app staat in `target\Kijkluik\`, met VLC in de map `libvlc` ernaast. Er is geen installatie nodig: start `kijkluik.exe` of zip de hele map.
+De app staat in `target\MijnIPTV\`, met VLC in de map `libvlc` ernaast. Er is geen installatie nodig: start `mijn-iptv.exe` of zip de hele map.
 
 ### Android (8.0 of nieuwer)
 
@@ -48,12 +48,12 @@ sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "ndk;27.
 rustup target add aarch64-linux-android
 export ANDROID_HOME=<map van de SDK>
 android/build.sh
-adb install -r target/kijkluik.apk
+adb install -r target/mijn-iptv.apk
 ```
 
 `android/build.sh aarch64 armv7 x86_64` bouwt ook voor oudere toestellen en de emulator; voeg die doelen eerst toe met `rustup target add`.
 
-Het script ondertekent met je lokale debugsleutel. Zet voor een eigen sleutel `KIJKLUIK_KEYSTORE` en `KIJKLUIK_KEYSTORE_PASSWORD`.
+Het script ondertekent met je lokale debugsleutel. Zet voor een eigen sleutel `MIJN_IPTV_KEYSTORE` en `MIJN_IPTV_KEYSTORE_PASSWORD`.
 
 ### Linux, om te ontwikkelen
 

@@ -190,13 +190,13 @@ pub struct App {
 pub fn run(options: eframe::NativeOptions) -> eframe::Result {
     let dir = platform::data_dir();
     let options = eframe::NativeOptions { persistence_path: Some(dir.join("window.ron")), ..options };
-    eframe::run_native("kijkluik", options, Box::new(move |cc| Ok(Box::new(App::new(cc.egui_ctx.clone(), dir)?))))
+    eframe::run_native("mijn-iptv", options, Box::new(move |cc| Ok(Box::new(App::new(cc.egui_ctx.clone(), dir)?))))
 }
 
 impl App {
     fn new(ctx: egui::Context, dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&dir)?;
-        let db_path = dir.join("kijkluik.db");
+        let db_path = dir.join("mijn-iptv.db");
         let db = Db::open(&db_path)?;
         egui_extras::install_image_loaders(&ctx);
         apply_style(&ctx);
@@ -1165,7 +1165,7 @@ fn file_choice(ui: &mut Ui, form: &mut AddForm, _sender: &Sender<Message>) {
         .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8")))
         .collect();
     if files.is_empty() {
-        ui.label("Zet het bestand via USB in de map Android/data/nl.kijkluik.app/files. Het verschijnt dan hier.");
+        ui.label("Zet het bestand via USB in de map Android/data/nl.mijniptv.app/files. Het verschijnt dan hier.");
     }
     for file in files {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();

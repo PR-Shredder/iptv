@@ -1,5 +1,5 @@
 [package]
-name = "kijkluik"
+name = "mijn-iptv"
 version = "0.1.0"
 edition = "2024"
 description = "Mediaspeler voor je eigen IPTV-afspeellijsten"

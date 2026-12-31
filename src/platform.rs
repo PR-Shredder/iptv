@@ -16,7 +16,7 @@ mod android {
 
     #[unsafe(no_mangle)]
     fn android_main(app: AndroidApp) {
-        android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("kijkluik"));
+        android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("mijn-iptv"));
         let _ = APP.set(app.clone());
         let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
         if let Err(error) = crate::app::run(options) {
@@ -36,7 +36,7 @@ mod android {
         app().internal_data_path().unwrap_or_default()
     }
 
-    /// Reachable over USB: Android/data/nl.kijkluik.app/files.
+    /// Reachable over USB: Android/data/nl.mijniptv.app/files.
     pub fn shared_dir() -> Option<PathBuf> {
         app().external_data_path()
     }
@@ -103,7 +103,7 @@ pub fn data_dir() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
     };
-    base.unwrap_or_default().join("kijkluik")
+    base.unwrap_or_default().join("mijn-iptv")
 }
 
 #[cfg(not(target_os = "android"))]

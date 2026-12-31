@@ -1889,30 +1889,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2db585e1d738fc771bf08a151420d3ed193d9d895a36df7f6f8a9456b911ddc"
 
 [[package]]
-name = "kijkluik"
-version = "0.1.0"
-dependencies = [
- "android_logger",
- "anyhow",
- "chrono",
- "eframe",
- "egui_extras",
- "flate2",
- "image",
- "jni 0.21.1",
- "libloading 0.9.1",
- "log",
- "quick-xml 0.43.0",
- "rfd",
- "rusqlite",
- "serde_json",
- "unicode-normalization",
- "ureq",
- "url",
- "winit",
-]
-
-[[package]]
 name = "kurbo"
 version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2047,6 +2023,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "488016bfae457b036d996092f6cb448677611ce4449e970ceaf42695203f218a"
 dependencies = [
  "autocfg",
+]
+
+[[package]]
+name = "mijn-iptv"
+version = "0.1.0"
+dependencies = [
+ "android_logger",
+ "anyhow",
+ "chrono",
+ "eframe",
+ "egui_extras",
+ "flate2",
+ "image",
+ "jni 0.21.1",
+ "libloading 0.9.1",
+ "log",
+ "quick-xml 0.43.0",
+ "rfd",
+ "rusqlite",
+ "serde_json",
+ "unicode-normalization",
+ "ureq",
+ "url",
+ "winit",
 ]
 
 [[package]]

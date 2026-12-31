@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Bouwt target/kijkluik.apk. Zie README.md voor wat je nodig hebt.
+# Bouwt target/mijn-iptv.apk. Zie README.md voor wat je nodig hebt.
 # Gebruik: android/build.sh [aarch64|armv7|x86_64] ...   (standaard: aarch64)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -37,7 +37,7 @@ for arch in "${@:-aarch64}"; do
     export "CARGO_TARGET_$(echo "$name" | tr a-z A-Z)_LINKER=$bin/$clang$API-clang"
     cargo build --release --lib --target "$triple"
     mkdir -p "$out/lib/$abi"
-    cp "$target/$triple/release/libkijkluik.so" "$vlc"/build/android-"$from"/*.so "$out/lib/$abi/"
+    cp "$target/$triple/release/libmijn_iptv.so" "$vlc"/build/android-"$from"/*.so "$out/lib/$abi/"
 done
 
 "$tools/aapt2" compile --dir android/res -o "$out/res.zip"
@@ -46,12 +46,12 @@ done
 "$tools/zipalign" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
 
 # Zelfde sleutel bij elke build, anders weigert Android een update over de vorige versie heen.
-keystore=${KIJKLUIK_KEYSTORE:-$HOME/.android/debug.keystore}
-export KIJKLUIK_KEYSTORE_PASSWORD=${KIJKLUIK_KEYSTORE_PASSWORD:-android}
+keystore=${MIJN_IPTV_KEYSTORE:-$HOME/.android/debug.keystore}
+export MIJN_IPTV_KEYSTORE_PASSWORD=${MIJN_IPTV_KEYSTORE_PASSWORD:-android}
 if [ ! -f "$keystore" ]; then
     mkdir -p "$(dirname "$keystore")"
-    keytool -genkeypair -keystore "$keystore" -storepass:env KIJKLUIK_KEYSTORE_PASSWORD -alias androiddebugkey \
+    keytool -genkeypair -keystore "$keystore" -storepass:env MIJN_IPTV_KEYSTORE_PASSWORD -alias androiddebugkey \
         -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
 fi
-"$tools/apksigner" sign --ks "$keystore" --ks-pass env:KIJKLUIK_KEYSTORE_PASSWORD --out "$target/kijkluik.apk" "$out/aligned.apk"
-echo "Klaar: $target/kijkluik.apk"
+"$tools/apksigner" sign --ks "$keystore" --ks-pass env:MIJN_IPTV_KEYSTORE_PASSWORD --out "$target/mijn-iptv.apk" "$out/aligned.apk"
+echo "Klaar: $target/mijn-iptv.apk"

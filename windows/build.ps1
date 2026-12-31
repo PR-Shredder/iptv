@@ -1,4 +1,4 @@
-# Bouwt target\Kijkluik\: de app met VLC ernaast, klaar om te starten of te zippen.
+# Bouwt target\MijnIPTV\: de app met VLC ernaast, klaar om te starten of te zippen.
 $ErrorActionPreference = "Stop"
 $vlcVersion = "3.0.24"
 $target = "x86_64-pc-windows-msvc"
@@ -14,9 +14,9 @@ if (-not (Test-Path $vlc)) {
     Move-Item "$vlc.tmp" $vlc
 }
 
-$out = "target\Kijkluik"
+$out = "target\MijnIPTV"
 if (Test-Path $out) { Remove-Item $out -Recurse }
 New-Item $out -ItemType Directory | Out-Null
-Copy-Item "target\$target\release\kijkluik.exe" $out
+Copy-Item "target\$target\release\mijn-iptv.exe" $out
 Copy-Item "$vlc\build\x64" "$out\libvlc" -Recurse
-Write-Host "Klaar: $out\kijkluik.exe"
+Write-Host "Klaar: $out\mijn-iptv.exe"

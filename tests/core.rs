@@ -1,6 +1,6 @@
 use flate2::{Compression, write::GzEncoder};
-use kijkluik::db::{Db, Filter, Item, Kind, Playlist, Query, now};
-use kijkluik::{import, m3u, xtream};
+use mijn_iptv::db::{Db, Filter, Item, Kind, Playlist, Query, now};
+use mijn_iptv::{import, m3u, xtream};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
