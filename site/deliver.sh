@@ -36,4 +36,4 @@ cp -r "$here/../web/page" site/web
 # Browsers keep scripts for a week, so a new version needs a new address.
 sed -i "s/app\.\(js\|css\)\"/app.\1?$(date +%s)\"/" site/web/index.html
 echo "$version" > site/version.txt
-if [ -n "${DRY_RUN:-}" ]; then cp -r . "$DRY_RUN"; else NODE_USE_ENV_PROXY=1 node "$push" pulsetv .; fi
+if [ -n "${DRY_RUN:-}" ]; then cp -r . "$DRY_RUN"; else NODE_USE_ENV_PROXY=1 node "$here/push.mjs" "$push" pulsetv .; fi
