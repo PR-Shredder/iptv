@@ -1,5 +1,6 @@
 //! Kleine koppeling met libvlc 3. De bibliotheek wordt bij het afspelen geladen, dus bouwen kan zonder VLC.
 
+use crate::enhance::{Enhancer, Wanted};
 use anyhow::{Context, Result, bail};
 use libloading::Library;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
@@ -127,7 +128,13 @@ impl Vlc {
     /// `on_frame` is called from a VLC thread for every new picture.
     pub fn play(&'static self, url: &str, start_ms: i64, on_frame: impl Fn() + Send + Sync + 'static) -> Result<Player> {
         let url = CString::new(url)?;
-        let screen = Box::into_raw(Box::new(Screen { back: vec![], size: [0; 2], front: Arc::default(), on_frame: Box::new(on_frame) }));
+        let screen = Box::into_raw(Box::new(Screen {
+            back: vec![],
+            size: [0; 2],
+            enhancer: Enhancer::default(),
+            front: Arc::default(),
+            on_frame: Box::new(on_frame),
+        }));
         unsafe {
             let api = &self.api;
             let front = (*screen).front.clone();
@@ -192,13 +199,17 @@ unsafe fn open_library() -> Result<Library> {
 struct Front {
     pixels: Vec<u8>,
     size: [usize; 2],
+    /// Size in the stream, before the graphics card enlarged it.
+    source: [usize; 2],
     is_new: bool,
+    wanted: Wanted,
 }
 
 /// Owned by VLC's video thread while playing. VLC handles one picture at a time: lock, fill, display.
 struct Screen {
     back: Vec<u8>,
     size: [usize; 2],
+    enhancer: Enhancer,
     front: Arc<Mutex<Front>>,
     on_frame: Box<dyn Fn() + Send + Sync>,
 }
@@ -240,10 +251,13 @@ unsafe extern "C" fn lock(opaque: Ptr, planes: *mut Ptr) -> Ptr {
 
 unsafe extern "C" fn display(opaque: Ptr, _picture: Ptr) {
     let screen = unsafe { &mut *opaque.cast::<Screen>() };
+    let wanted = screen.front.lock().unwrap().wanted;
+    let size = screen.enhancer.run(&mut screen.back, screen.size, wanted);
     {
         let mut front = screen.front.lock().unwrap();
         std::mem::swap(&mut front.pixels, &mut screen.back);
-        front.size = screen.size;
+        front.size = size;
+        front.source = screen.size;
         front.is_new = true;
     }
     (screen.on_frame)();
@@ -257,11 +271,16 @@ pub struct Player {
 }
 
 impl Player {
-    /// Hands the newest picture to `show`, if there is one that was not shown before.
-    pub fn take_frame(&self, show: impl FnOnce([usize; 2], &[u8])) {
+    /// For the pictures from now on.
+    pub fn enhance(&self, wanted: Wanted) {
+        self.front.lock().unwrap().wanted = wanted;
+    }
+
+    /// Hands the newest picture to `show`, if there is one that was not shown before: its size in the stream, its size now and its pixels.
+    pub fn take_frame(&self, show: impl FnOnce([usize; 2], [usize; 2], &[u8])) {
         let mut front = self.front.lock().unwrap();
         if std::mem::take(&mut front.is_new) {
-            show(front.size, &front.pixels[..front.size[0] * front.size[1] * 4]);
+            show(front.source, front.size, &front.pixels[..front.size[0] * front.size[1] * 4]);
         }
     }
 
@@ -425,7 +444,7 @@ mod tests {
         wait("playing", || player.state() == State::Playing && player.time() > 0);
         let size = std::cell::Cell::new([0; 2]);
         wait("picture", || {
-            player.take_frame(|s, _| size.set(s));
+            player.take_frame(|s, _, _| size.set(s));
             size.get() != [0; 2]
         });
         assert_eq!(size.get(), [320, 180]);

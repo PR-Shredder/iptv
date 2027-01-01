@@ -2,7 +2,7 @@
 
 use crate::app::{ACCENT, BADGE, FULL, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
 use crate::db::{Item, Kind, Program, now};
-use crate::{glass, platform, upscale, window};
+use crate::{enhance, glass, platform, upscale, window};
 use crate::vlc::{Player, State, Tracks, Vlc};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
@@ -27,20 +27,29 @@ pub struct PlayerScreen {
     suspended: bool,
     /// Tracks the viewer chose; kept when the stream starts again.
     chosen: [Option<i32>; 2],
-    upscaling: bool,
+    upscaling: i64,
+    denoise: bool,
+    /// Size of the picture in the stream.
+    source: [usize; 2],
     /// Height of the picture in the stream and on the screen.
     heights: [usize; 2],
 }
+
+/// Values of the setting for upscaling. The best is what the graphics card offers itself, or else FSR.
+const BEST: i64 = 0;
+const OFF: i64 = 1;
+const FSR: i64 = 2;
 
 pub enum Outcome {
     Close,
     /// Store this position and length.
     Save(i64, i64),
-    Upscaling(bool),
+    /// Store this setting.
+    Set(&'static str, i64),
 }
 
 impl PlayerScreen {
-    pub fn new(item: Item, parent: Option<Item>, start: i64, upscaling: bool, vlc: &anyhow::Result<&'static Vlc>, ctx: &egui::Context) -> Self {
+    pub fn new(item: Item, parent: Option<Item>, start: i64, [upscaling, denoise]: [i64; 2], vlc: &anyhow::Result<&'static Vlc>, ctx: &egui::Context) -> Self {
         let now = Instant::now();
         let mut screen = Self {
             item,
@@ -59,6 +68,8 @@ impl PlayerScreen {
             suspended: false,
             chosen: [None; 2],
             upscaling,
+            denoise: denoise != 0,
+            source: [0; 2],
             heights: [0; 2],
         };
         platform::keep_awake(true);
@@ -252,29 +263,37 @@ impl PlayerScreen {
         let Some(player) = &self.player else { return };
         let texture = &mut self.texture;
         let mut new_size = false;
-        player.take_frame(|size, pixels| {
+        let source = &mut self.source;
+        player.take_frame(|from, size, pixels| {
+            new_size = *source != from;
+            *source = from;
             let image = egui::ColorImage::from_rgba_premultiplied(size, pixels);
             match texture {
                 Some(t) if t.resolution() == size => t.set(image, egui::TextureOptions::LINEAR),
-                _ => {
-                    *texture = Some(ui.ctx().load_texture("video", image, egui::TextureOptions::LINEAR));
-                    new_size = true;
-                }
+                _ => *texture = Some(ui.ctx().load_texture("video", image, egui::TextureOptions::LINEAR)),
             }
         });
         if new_size {
             self.aspect = player.pixel_aspect();
         }
         if let Some(texture) = texture {
-            let size = texture.resolution_vec2() * vec2(self.aspect, 1.0);
+            let size = vec2(self.source[0] as f32 * self.aspect, self.source[1] as f32);
             let size = size * (area.width() / size.x).min(area.height() / size.y);
             let picture = Rect::from_center_size(area.center(), size);
             // With bars beside the picture, only the frame around it is rounded.
             let radius = if (area.size() - size).max_elem() < 4.0 { radius } else { 0.0 };
-            self.heights = [texture.resolution()[1], (picture.height() * ui.ctx().pixels_per_point()).round() as usize];
-            if self.upscaling
-                && radius == 0.0
-                && self.heights[1] > self.heights[0]
+            self.heights = [self.source[1], (picture.height() * ui.ctx().pixels_per_point()).round() as usize];
+            let enlarge = self.upscaling != OFF && radius == 0.0 && self.heights[1] > self.heights[0];
+            // shortcut: at most 1440 lines, because every picture is copied back from the card; share the texture to go higher.
+            let pixels = picture.size() * ui.ctx().pixels_per_point();
+            let pixels = pixels * (1440.0 / pixels.y).min(2560.0 / pixels.x).min(1.0);
+            player.enhance(enhance::Wanted {
+                denoise: self.denoise,
+                size: (enlarge && self.upscaling == BEST).then(|| [pixels.x, pixels.y].map(|n| (n / 2.0).round() as usize * 2)),
+            });
+            if enlarge
+                // Not when the graphics card already enlarged it.
+                && texture.resolution() == self.source
                 && let Some(shape) = upscale::shape(picture, texture.id(), texture.resolution())
             {
                 ui.painter().add(shape);
@@ -433,7 +452,7 @@ impl PlayerScreen {
     /// Sound, subtitles and upscaling, from right to left.
     fn menus(&mut self, ui: &mut Ui, right: egui::Pos2, outcomes: &mut Vec<Outcome>) {
         let sides = [
-            (icons::UPSCALE, t!("Upscaling", "Opschalen")),
+            (icons::UPSCALE, t!("Picture", "Beeld")),
             (icons::SUBTITLES, t!("Subtitles", "Ondertiteling")),
             (icons::SOUND, t!("Audio", "Geluid")),
         ];
@@ -443,10 +462,13 @@ impl PlayerScreen {
         });
         let [stream, screen] = self.heights;
         menu(&upscaling.0, upscaling.1, |ui| {
-            for (on, label) in [(true, t!("On", "Aan")), (false, t!("Off", "Uit"))] {
-                if menu_row(ui, label, self.upscaling == on) {
-                    self.upscaling = on;
-                    outcomes.push(Outcome::Upscaling(on));
+            let own = enhance::name();
+            let fsr = if own.is_some() { FSR } else { BEST };
+            let current = if own.is_none() && self.upscaling == FSR { BEST } else { self.upscaling };
+            for (value, label) in own.map(|name| (BEST, name)).into_iter().chain([(fsr, "AMD FSR 1"), (OFF, t!("Off", "Uit"))]) {
+                if menu_row(ui, label, current == value) {
+                    self.upscaling = value;
+                    outcomes.push(Outcome::Set("no_upscaling", value));
                 }
             }
             ui.add_space(4.0);
@@ -455,6 +477,12 @@ impl PlayerScreen {
             } else {
                 t!("Not needed now: the picture already has enough detail.", "Nu niet nodig: het beeld heeft al genoeg detail.").into()
             }).size(13.0).color(Color32::from_white_alpha(170)));
+            ui.add_space(4.0);
+            ui.separator();
+            if menu_row(ui, t!("Reduce noise", "Ruis verminderen"), self.denoise) {
+                self.denoise = !self.denoise;
+                outcomes.push(Outcome::Set("denoise", self.denoise.into()));
+            }
         });
         let Some(player) = &self.player else { return };
         for (i, kind, (button, title)) in [(0, Tracks::Audio, sound), (1, Tracks::Subtitles, subtitles)] {

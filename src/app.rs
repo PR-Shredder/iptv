@@ -605,15 +605,17 @@ impl App {
     fn play(&mut self, item: Item, parent: Option<Item>, from_start: bool) {
         let result = if from_start { Ok(0) } else { self.db.resume_position(self.profile, &item.key) };
         let start = self.check(result);
-        let result = self.db.setting("no_upscaling");
-        let upscaling = self.check(result) == 0;
+        let picture = ["no_upscaling", "denoise"].map(|name| {
+            let result = self.db.setting(name);
+            self.check(result)
+        });
         let vlc = self.vlc.get_or_insert_with(|| {
             Vlc::load().inspect_err(|error| log::error!("{error:#}"))
         });
         self.docked = false;
         // First, because closing the old player lets the screen sleep again.
         self.player = None;
-        self.player = Some(PlayerScreen::new(item, parent, start, upscaling, vlc, &self.ctx));
+        self.player = Some(PlayerScreen::new(item, parent, start, picture, vlc, &self.ctx));
     }
 
     fn save_progress(&mut self, position: i64, length: i64) {
@@ -1715,8 +1717,8 @@ impl eframe::App for App {
             for outcome in player.ui(ui, vlc, on_now) {
                 match outcome {
                     Outcome::Save(position, length) => self.save_progress(position, length),
-                    Outcome::Upscaling(on) => {
-                        let result = self.db.set_setting("no_upscaling", (!on).into());
+                    Outcome::Set(name, value) => {
+                        let result = self.db.set_setting(name, value);
                         self.check(result);
                     }
                     // A channel goes on playing next to the list.

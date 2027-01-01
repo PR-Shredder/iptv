@@ -11,7 +11,8 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - Live-tv naast de zenderlijst, met het programma van nu en straks. Klik op het beeld voor groot beeld.
 - Een speler met zwevende glazen knoppen: 10 seconden terug of vooruit, pauze, een tijdbalk en volledig scherm.
 - Geluidsspoor en ondertiteling kiezen in de speler.
-- Opschalen: beeld met een lage resolutie wordt op de grafische kaart scherper vergroot (AMD FSR 1, werkt op elk merk).
+- Opschalen: beeld met een lage resolutie wordt scherper vergroot met wat je videokaart zelf biedt: NVIDIA RTX Video of Intel Video Super Resolution (Windows), Apple MetalFX (macOS 13 of nieuwer). Op alle andere apparaten met AMD FSR 1; nieuwere FSR-versies hebben gegevens nodig die alleen games hebben.
+- Ruis verminderen, op elk apparaat.
 - Korte of volledige namen van afleveringen, te kiezen bij **Beheer**.
 - Filter op taal, als je aanbieder die in de naam of categorie zet, zoals `(TR)`, `(MULTI)` of `|DE|`.
 - Zenderlijst met zoeken (hoofdletters en accenten maken niet uit), categorieën, favorieten en recent bekeken.
@@ -127,7 +128,8 @@ Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere 
 | `src/vlc.rs` | Koppeling met libvlc |
 | `src/player.rs`, `app.rs` | Afspeelscherm en de overige schermen |
 | `src/update.rs` | Nieuwe versies zoeken en installeren |
-| `src/upscale.rs`, `glass.rs` | Opschalen en matglas op de grafische kaart |
+| `src/enhance*.rs` | Ruis verminderen, en opschalen via NVIDIA, Intel of Apple |
+| `src/upscale.rs`, `glass.rs` | Opschalen met FSR 1 en matglas op de grafische kaart |
 | `src/platform.rs` | Verschillen tussen Windows, macOS en Android |
 | `tests/core.rs` | Tests, met een kleine nagebootste server |
 
