@@ -28,17 +28,20 @@ jobs:
           Compress-Archive target\MijnIPTV target\MijnIPTV-windows-x64.zip
           Copy-Item target\MijnIPTV\mijn-iptv.exe target\mijn-iptv.exe
       - name: Install, start and uninstall
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           $dir = "$env:LOCALAPPDATA\Programs\Mijn IPTV"
           Start-Process target\MijnIPTV-setup.exe /S -Wait
+          # GitHub's machines have no graphics card, so Mesa draws in software.
+          curl.exe -fsSL --retry 3 -o target\mesa.7z (gh release view --repo pal1000/mesa-dist-win --json assets --jq '[.assets[].url | select(endswith("release-msvc.7z"))][0]')
+          7z x target\mesa.7z -otarget\mesa -y | Out-Null
+          Copy-Item target\mesa\x64\*.dll $dir
+          $env:GALLIUM_DRIVER = "llvmpipe"
           $app = Start-Process "$dir\mijn-iptv.exe" -PassThru -RedirectStandardError target\app.log
-          Start-Sleep 8
-          # GitHub's machines have no graphics card, so only that error is accepted.
-          if ($app.HasExited) {
-            $log = Get-Content target\app.log -Raw
-            Write-Host "Closed by itself, code $($app.ExitCode): $log"
-            if ($log -notmatch "OpenGL|opengl|glow|glutin|pixel format") { throw "The app does not start" }
-          } else { $app.Kill(); $app.WaitForExit() }
+          Start-Sleep 12
+          if ($app.HasExited) { throw "The app does not start: $(Get-Content target\app.log -Raw)" }
+          $app.Kill(); $app.WaitForExit()
           if (-not (Test-Path "$dir\libvlc\libvlc.dll")) { throw "VLC was not installed" }
           Start-Process "$dir\uninstall.exe" /S -Wait
           Start-Sleep 5
