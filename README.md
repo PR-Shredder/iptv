@@ -9,6 +9,7 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - M3U- en M3U8-lijsten van een internetadres of uit een bestand, en Xtream Codes-accounts met live-tv, films en series.
 - Startscherm **Voor jou** met een grote afbeelding en rijen: laatst bekeken, favorieten, films, series en zenders.
 - Live-tv naast de zenderlijst, met het programma van nu en straks. Klik op het beeld voor groot beeld.
+- Live-tv **opnemen** met de rode knop, en terugkijken bij **Live**, **Opnames**. Je kunt ondertussen door de app bladeren. De opname stopt als je van zender wisselt, de app sluit of hem op Android naar de achtergrond stuurt. Opnames staan in `Video's/PulseTv` (Windows), `Films/PulseTv` (Mac) of de app-map (Android).
 - Een speler met zwevende glazen knoppen: 10 seconden terug of vooruit, pauze, een tijdbalk en volledig scherm.
 - Geluidsspoor, ondertiteling, volume en het apparaat voor het geluid kiezen in de speler. De app onthoudt je keuze.
 - **Direct geluid** stuurt Dolby en DTS onbewerkt naar een receiver of soundbar.

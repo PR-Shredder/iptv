@@ -7,6 +7,7 @@ use crate::{enhance, glass, platform, upscale, window};
 use crate::vlc::{Player, State, Tracks, Vlc};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -52,6 +53,10 @@ pub struct PlayerScreen {
     source: [usize; 2],
     /// Height of the picture in the stream and on the screen.
     heights: [usize; 2],
+    /// The folder of the recording that is being made, and since when.
+    recording: Option<(PathBuf, Instant)>,
+    /// A short message in view.
+    message: Option<(&'static str, Instant)>,
 }
 
 /// Values of the setting for upscaling. The best is what the graphics card offers itself, or else FSR.
@@ -130,6 +135,8 @@ impl PlayerScreen {
             chapters: vec![],
             source: [0; 2],
             heights: [0; 2],
+            recording: None,
+            message: None,
         };
         platform::keep_awake(true);
         screen.start(vlc, ctx);
@@ -151,6 +158,7 @@ impl PlayerScreen {
     fn start(&mut self, vlc: &anyhow::Result<&'static Vlc>, ctx: &egui::Context) {
         self.error = None;
         self.paused = false;
+        self.recording = None;
         let started = match vlc {
             Ok(vlc) => {
                 let ctx = ctx.clone();
@@ -165,6 +173,32 @@ impl PlayerScreen {
             }
             Err(error) => self.error = Some(error.to_string()),
         }
+    }
+
+    /// The folder of the recording that is being made.
+    pub fn recording(&self) -> Option<&Path> {
+        self.recording.as_ref().map(|r| r.0.as_path())
+    }
+
+    fn toggle_recording(&mut self, on_now: Option<&Program>) {
+        let Some(player) = &self.player else { return };
+        let message = if self.recording.take().is_some() {
+            player.stop_recording();
+            t!("Saved in Live, Recordings", "Bewaard bij Live, Opnames")
+        } else {
+            let at = chrono::Local::now().naive_local();
+            match crate::recording::new_dir(&platform::recordings_dir(), &self.item.name, on_now.map(|p| p.title.as_str()), at) {
+                Ok(dir) if player.record(&dir) => {
+                    self.recording = Some((dir, Instant::now()));
+                    t!("Recording", "Opname gestart")
+                }
+                result => {
+                    log::error!("recording: {:#}", result.err().unwrap_or_else(|| anyhow::anyhow!("VLC")));
+                    t!("Recording failed", "Opnemen is mislukt")
+                }
+            }
+        };
+        self.message = Some((message, Instant::now()));
     }
 
     /// Position and length to store, or nothing when it never played: a failed start must not overwrite the old position.
@@ -209,7 +243,7 @@ impl PlayerScreen {
             let lines = texture.resolution()[1];
             let quality = if lines >= 1080 { "FHD" } else if lines >= 720 { "HD" } else { "SD" };
             let mut left = area.left() + 14.0;
-            for (text, live) in [("LIVE", true), (quality, false)] {
+            for (text, live) in [(if self.recording.is_some() { "REC" } else { "LIVE" }, true), (quality, false)] {
                 if live && !self.is_live() {
                     continue;
                 }
@@ -245,7 +279,7 @@ impl PlayerScreen {
         // Mouse movement, a tap or any key brings the controls back.
         let active = ctx.input(|i| {
             let pressed = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { .. });
-            i.pointer.is_moving() || i.events.iter().any(pressed)
+            i.pointer.delta() != Vec2::ZERO || i.events.iter().any(pressed)
         });
         // A finger on the buttons keeps them in view; a tap beside them is handled below.
         let visible = Instant::now() < self.controls_until;
@@ -297,6 +331,12 @@ impl PlayerScreen {
             panel(ui, rect, 24.0);
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::new(17.0, semibold()), Color32::WHITE);
         }
+        if let Some((message, _)) = self.message.filter(|m| m.1.elapsed() < Duration::from_secs(3)) {
+            let galley = ui.painter().layout_no_wrap(message.into(), FontId::new(17.0, semibold()), Color32::WHITE);
+            let rect = Rect::from_center_size(pos2(area.center().x, area.top() + area.height() * 0.25), galley.size() + vec2(44.0, 24.0));
+            panel(ui, rect, rect.height() / 2.0);
+            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, Color32::WHITE);
+        }
         if let Some((side, seconds)) = self.taps.jumped(Instant::now()) {
             let center = pos2(area.center().x + side as f32 * area.width() * 0.33, area.center().y);
             let rect = Rect::from_center_size(center, vec2(150.0, 48.0));
@@ -345,6 +385,10 @@ impl PlayerScreen {
 
     fn update(&mut self, outcomes: &mut Vec<Outcome>) {
         let Some(player) = &self.player else { return };
+        if self.recording.as_ref().is_some_and(|r| r.1.elapsed() > Duration::from_secs(2)) && !player.is_recording() {
+            self.recording = None;
+            self.message = Some((t!("The recording has stopped", "De opname is gestopt"), Instant::now()));
+        }
         match player.state() {
             State::Playing | State::Paused => {
                 self.length = player.length();
@@ -392,6 +436,7 @@ impl PlayerScreen {
     }
 
     fn fail(&mut self, message: &str) {
+        self.recording = None;
         self.player = None;
         self.error = Some(message.to_owned());
     }
@@ -562,12 +607,26 @@ impl PlayerScreen {
         let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 44.0), area.max);
         let programme = on_now.filter(|_| self.is_live());
         let subtitle = self.parent.as_ref().map(|p| p.name.as_str()).or(programme.map(|p| p.title.as_str())).unwrap_or(&self.item.group);
-        let text = Rect::from_min_max(pos2(area.left() + 4.0, bar.top() - 66.0), pos2(area.right() - if wide { 232.0 } else { 0.0 }, bar.top()));
+        let text = Rect::from_min_max(pos2(area.left() + 4.0, bar.top() - 66.0), pos2(area.right() - if wide { 288.0 } else { 0.0 }, bar.top()));
         let name = ui.painter().layout_job(text_job(&self.item.name, FontId::new(24.0, semibold()), Color32::WHITE, text.width(), 1));
         ui.painter().galley(text.min, name, Color32::WHITE);
         line(ui, text.translate(vec2(0.0, 33.0)), subtitle, 15.0, Color32::from_white_alpha(200));
         if self.error.is_none() && !self.is_waiting() {
-            self.menus(ui, pos2(area.right() - 24.0, if wide { bar.top() - 38.0 } else { text.top() - 32.0 }), outcomes);
+            let right = pos2(area.right() - 24.0, if wide { bar.top() - 38.0 } else { text.top() - 32.0 });
+            self.menus(ui, right, outcomes);
+            if self.is_live() && self.player.as_ref().is_some_and(Player::can_record) {
+                let on = self.recording.is_some();
+                let center = right - vec2(4.0 * 56.0, 0.0);
+                let clicked = self.glass_button(ui, center, 46.0, "", if on { t!("Stop recording", "Opname stoppen") } else { t!("Record", "Opnemen") }).clicked();
+                if on {
+                    ui.painter().rect_filled(Rect::from_center_size(center, Vec2::splat(15.0)), 3.0, ACCENT);
+                } else {
+                    ui.painter().circle_filled(center, 9.0, ACCENT);
+                }
+                if clicked {
+                    self.toggle_recording(programme);
+                }
+            }
         }
 
         if self.error.is_some() || (!seekable && !self.is_live()) {
@@ -584,7 +643,7 @@ impl PlayerScreen {
         };
         if self.is_live() {
             painter.circle_filled(bar.left_center() + vec2(20.0, 0.0), 4.0, ACCENT);
-            let left = bar.left() + 32.0 + number(bar.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, "Live".into());
+            let left = bar.left() + 32.0 + number(bar.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, self.recording.as_ref().map_or("Live".into(), |r| format!("REC {}", clock(r.1.elapsed().as_millis() as i64))));
             if let Some(p) = programme {
                 let start = left + 18.0 + number(pos2(left + 18.0, bar.center().y), Align2::LEFT_CENTER, time_of(p.start));
                 let end = bar.right() - 18.0 - number(bar.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, time_of(p.end));
@@ -842,6 +901,7 @@ impl PlayerScreen {
     /// Android stops drawing in the background: stop the sound too, and continue on return.
     pub fn suspend(&mut self) {
         self.suspended = self.player.take().is_some();
+        self.recording = None;
     }
 }
 

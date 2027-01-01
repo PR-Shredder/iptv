@@ -2,6 +2,7 @@
 
 use crate::db::{Db, Filter, Item, Kind, Playlist, Profile, Program, Query, Watched, now};
 use crate::player::{self, Outcome, PlayerScreen, clock};
+use crate::recording::{self, Recording};
 use crate::vlc::Vlc;
 use crate::update::{self, Update};
 use crate::xtream::{self, Info};
@@ -110,6 +111,7 @@ enum Tab {
     Guide,
     Search,
     Manage,
+    Recordings,
 }
 
 /// Elsewhere the browser downloads an update, and the viewer installs it.
@@ -226,6 +228,7 @@ enum Action {
     HideUpdate,
     /// With a search text.
     Show(Kind, Filter, String),
+    Recordings,
     Search,
     Fullscreen,
     ClosePlayer,
@@ -245,9 +248,12 @@ enum UpdateState {
     Failed(String),
 }
 
+#[expect(clippy::enum_variant_names)]
 enum Question {
     DeletePlaylist(Playlist),
     DeleteProfile(Profile),
+    /// The title and the folder.
+    DeleteRecording(String, PathBuf),
 }
 
 /// Results from background threads.
@@ -298,6 +304,7 @@ pub struct App {
     player_settings: player::Settings,
     auto_update: bool,
     sound_devices: Vec<(String, String)>,
+    recordings: Vec<Recording>,
     /// Setting: show episode names exactly as the provider sends them.
     full_names: bool,
     new_profile: String,
@@ -354,6 +361,7 @@ impl App {
             player_settings: Default::default(),
             auto_update: false,
             sound_devices: vec![],
+            recordings: vec![],
             full_names: false,
             new_profile: String::new(),
             busy: None,
@@ -395,6 +403,7 @@ impl App {
         };
         self.on_now_at = 0;
         self.version += 1;
+        self.find_recordings();
         Ok(())
     }
 
@@ -588,6 +597,7 @@ impl App {
                 self.lists[kind as usize] = ListState { filter, search, ..Default::default() };
                 self.go_to(Tab::List(kind));
             }
+            Action::Recordings => self.go_to(Tab::Recordings),
             Action::Search => {
                 let kinds = [(t!("Channels", "Zenders"), Kind::Live, Filter::All), (t!("Movies", "Films"), Kind::Movie, Filter::All), (t!("Shows", "Series"), Kind::Series, Filter::All)];
                 let found = self.rows(&kinds, &self.search.text);
@@ -688,6 +698,10 @@ impl App {
         }
     }
 
+    fn find_recordings(&mut self) {
+        self.recordings = recording::list(&platform::recordings_dir(), self.player.as_ref().and_then(PlayerScreen::recording));
+    }
+
     fn load_vlc(&mut self) {
         let direct = self.player_settings.direct_sound;
         self.vlc.get_or_insert_with(|| Vlc::load(direct).inspect_err(|error| log::error!("{error:#}")));
@@ -706,6 +720,7 @@ impl App {
                 player::leave_fullscreen(&self.ctx);
                 self.docked = true;
                 self.point_at_episode();
+                self.find_recordings();
             }
             Outcome::Close => self.close_player(),
         }
@@ -786,6 +801,7 @@ impl App {
             let direct = self.player_settings.direct_sound;
             self.spawn(move || Message::SoundDevices(Vlc::load(direct).map_or(vec![], Vlc::sound_devices)));
         }
+        self.find_recordings();
         self.tab = tab;
         self.detail = None;
         self.add = None;
@@ -812,10 +828,10 @@ impl App {
         }
         self.learn_intro();
         self.load_vlc();
-        let Some(vlc) = &self.vlc else { return };
         self.docked = false;
         // First, because closing the old player lets the screen sleep again.
-        self.player = None;
+        self.end_player();
+        let Some(vlc) = &self.vlc else { return };
         self.player = Some(PlayerScreen::new(item, parent, start, self.player_settings.clone(), has_next, intro, vlc, &self.ctx));
     }
 
@@ -836,12 +852,19 @@ impl App {
         self.home.loaded = 0;
     }
 
+    fn end_player(&mut self) {
+        if self.player.take().is_some_and(|p| p.recording().is_some()) {
+            self.notice = Some((t!("Recording saved", "Opname bewaard").into(), t!("You left the channel, so the recording has stopped. Watch it in Live, Recordings.", "Je verliet de zender, dus de opname is gestopt. Bekijk hem bij Live, Opnames.").into()));
+        }
+        self.find_recordings();
+    }
+
     fn close_player(&mut self) {
         if let Some((position, length)) = self.player.as_ref().and_then(PlayerScreen::progress) {
             self.save_progress(position, length);
         }
         self.learn_intro();
-        self.player = None;
+        self.end_player();
         self.docked = false;
         self.point_at_episode();
         player::leave_fullscreen(&self.ctx);
@@ -860,6 +883,8 @@ impl App {
             self.add = None;
         } else if self.detail.is_some() {
             self.detail = None;
+        } else if self.tab == Tab::Recordings {
+            self.go_to(Tab::List(Kind::Live));
         } else if self.docked {
             self.close_player();
         } else if cfg!(target_os = "android") {
@@ -895,6 +920,7 @@ impl App {
             let name = name.unwrap_or(match self.tab {
                 Tab::Search => t!("Search", "Zoeken"),
                 Tab::Manage => t!("Settings", "Beheer"),
+                Tab::Recordings => "Live",
                 _ if self.home.scrolled => "",
                 _ => "PulseTv",
             });
@@ -943,7 +969,7 @@ impl App {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for (tab, english, dutch, _) in TABS {
                 let label = t!(english, dutch);
-                let selected = self.tab == tab;
+                let selected = self.is_on(tab);
                 let (rect, response) = ui.allocate_exact_size(vec2(436.0 / TABS.len() as f32, 38.0), Sense::click());
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
                 if selected {
@@ -961,6 +987,11 @@ impl App {
         });
     }
 
+    /// The recordings belong to Live.
+    fn is_on(&self, tab: Tab) -> bool {
+        self.tab == tab || (self.tab == Tab::Recordings && tab == Tab::List(Kind::Live))
+    }
+
     /// The tabs of a phone, within reach of a thumb.
     fn bottom_bar(&mut self, ui: &mut Ui, bar: Rect) {
         // Nothing below it may react to a tap next to a tab.
@@ -970,7 +1001,7 @@ impl App {
         let inner = bar.shrink(5.0);
         let width = inner.width() / TABS.len() as f32;
         for (i, (tab, english, dutch, glyph)) in TABS.into_iter().enumerate() {
-            let (label, selected) = (t!(english, dutch), self.tab == tab);
+            let (label, selected) = (t!(english, dutch), self.is_on(tab));
             let rect = Rect::from_min_size(inner.min + vec2(i as f32 * width, 0.0), vec2(width, inner.height()));
             let response = ui.interact(rect, ui.scope_id().with(("bottom tab", i)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
@@ -1218,7 +1249,8 @@ impl App {
         ui.scope_builder(egui::UiBuilder::new().max_rect(left).id_salt("channels"), |ui| self.list_screen(ui, Kind::Live, actions));
         let right = Rect::from_min_max(right.min + vec2(20.0, 0.0), right.max - vec2(0.0, 16.0));
         let screen = Rect::from_min_size(right.min, vec2(right.width(), (right.width() * 9.0 / 16.0).min(right.height() * 0.62)));
-        let Some(channel) = self.player.as_ref().map(|p| p.item().clone()) else {
+        // A film or recording plays on in the corner.
+        let Some(channel) = self.player.as_ref().map(|p| p.item().clone()).filter(|i| i.kind == Kind::Live) else {
             ui.painter().rect_filled(screen, 14.0, SURFACE);
             ui.painter().text(screen.center() - vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, icons::TV, glyph_font(34.0), DIM);
             ui.painter().text(screen.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, t!("Choose a channel to watch", "Kies een zender om te kijken"), FontId::proportional(16.0), MUTED);
@@ -1319,6 +1351,20 @@ impl App {
             });
         });
         ui.add_space(4.0);
+        if kind == Kind::Live && !self.recordings.is_empty() {
+            let text = tf!("Recordings ({})", "Opnames ({})", self.recordings.len());
+            let (rect, response) = clickable(ui, vec2(ui.available_width(), 44.0), &text);
+            panel(ui, rect, 12.0, if response.hovered() { RAISED } else { SURFACE });
+            focus_ring(ui, &response);
+            ui.painter().circle_filled(rect.left_center() + vec2(22.0, 0.0), 6.0, ACCENT);
+            line(ui, rect.with_min_x(rect.left() + 42.0).translate(vec2(0.0, 11.0)), &text, 16.0, TEXT);
+            ui.painter().text(rect.right_center() - vec2(20.0, 0.0), egui::Align2::CENTER_CENTER, icons::RIGHT, glyph_font(13.0), MUTED);
+            if response.clicked() {
+                actions.push(Action::Recordings);
+            }
+            ui.add_space(4.0);
+        }
+        let list = &mut self.lists[index];
         let mut scroll = egui::ScrollArea::vertical().id_salt(("list", index)).auto_shrink(false);
         if changed {
             list.loaded = 0;
@@ -1749,6 +1795,45 @@ impl App {
         }
     }
 
+    fn recordings_screen(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
+            if icon_button(ui, icons::BACK, t!("Back", "Terug")).clicked() {
+                actions.push(Action::Show(Kind::Live, Filter::All, String::new()));
+            }
+            ui.heading(t!("Recordings", "Opnames"));
+        });
+        ui.add_space(4.0);
+        egui::ScrollArea::vertical().id_salt("recordings").auto_shrink(false).show(ui, |ui| {
+            if self.recordings.is_empty() {
+                ui.label(RichText::new(t!("No recordings yet. Choose the red button while you watch a channel.", "Nog geen opnames. Kies de rode knop terwijl je een zender kijkt.")).color(MUTED));
+            }
+            for recording in &self.recordings {
+                let item = &recording.item;
+                let (rect, response) = clickable(ui, vec2(ui.available_width(), 72.0), &item.name);
+                panel(ui, rect, 12.0, if response.hovered() { RAISED } else { SURFACE });
+                focus_ring(ui, &response);
+                ui.painter().text(rect.left_center() + vec2(32.0, 0.0), egui::Align2::CENTER_CENTER, icons::PLAY, glyph_font(18.0), TEXT);
+                let text = Rect::from_min_max(pos2(rect.left() + 64.0, rect.top() + 12.0), pos2(rect.right() - 60.0, rect.bottom()));
+                line(ui, text, &item.name, 16.0, TEXT);
+                // Without the seconds.
+                let at = item.group.rsplit_once('.').map_or(item.group.as_str(), |a| a.0).replace('.', ":");
+                line(ui, text.translate(vec2(0.0, 23.0)), &format!("{at}, {} MB", recording.size.div_ceil(1_000_000)), 13.0, MUTED);
+                if let Some(watched) = self.watched.get(&item.key) {
+                    bar(ui, Rect::from_min_max(pos2(text.left(), rect.bottom() - 10.0), pos2(text.right(), rect.bottom() - 6.0)), watched.part());
+                }
+                let delete = Rect::from_center_size(rect.right_center() - vec2(30.0, 0.0), Vec2::splat(44.0));
+                let mut delete = ui.new_child(egui::UiBuilder::new().max_rect(delete).id_salt(&item.key).layout(Layout::top_down(Align::Center)));
+                if icon_button(&mut delete, icons::TRASH, t!("Delete recording", "Opname verwijderen")).clicked() {
+                    actions.push(Action::Ask(Question::DeleteRecording(item.name.clone(), recording.dir.clone())));
+                } else if response.clicked() {
+                    actions.push(Action::Play { item: item.clone(), parent: None, from_start: false });
+                }
+            }
+            ui.add_space(8.0);
+            ui.label(RichText::new(tf!("Saved in {}", "Bewaard in {}", platform::recordings_dir().display())).size(13.0).color(DIM));
+        });
+    }
+
     fn manage_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(720.0));
@@ -1966,6 +2051,7 @@ impl App {
                 Question::DeletePlaylist(p) => {
                     (t!("Delete playlist?", "Afspeellijst verwijderen?"), tf!("This removes {} with the favorites and watch progress of all profiles.", "{} verdwijnt, met de favorieten en kijkvoortgang van alle profielen.", p.name))
                 }
+                Question::DeleteRecording(name, _) => (t!("Delete recording?", "Opname verwijderen?"), tf!("{} will be deleted from this device.", "{} wordt van dit apparaat verwijderd.", name)),
                 Question::DeleteProfile(p) => (t!("Delete profile?", "Profiel verwijderen?"), tf!("This removes the favorites and watch progress of {}.", "De favorieten en kijkvoortgang van {} verdwijnen.", p.name)),
             };
             let modal = egui::Modal::new(egui::Id::unique("question")).frame(dialog_frame()).show(ctx, |ui| {
@@ -2000,6 +2086,13 @@ impl App {
                 }
             }
             Some(Question::DeleteProfile(_)) if self.profiles.len() == 1 => anyhow::bail!(t!("There must be at least one profile.", "Er moet minstens één profiel zijn.")),
+            Some(Question::DeleteRecording(_, dir)) => {
+                if self.player.as_ref().is_some_and(|p| url::Url::parse(&p.item().url).is_ok_and(|u| u.to_file_path().is_ok_and(|f| f.starts_with(dir)))) {
+                    // Windows can't delete a file that is playing.
+                    anyhow::bail!(t!("This recording is playing. Stop it first.", "Deze opname speelt nu af. Stop hem eerst."));
+                }
+                std::fs::remove_dir_all(dir)?;
+            }
             Some(Question::DeleteProfile(p)) => self.db.delete_profile(p.id)?,
             None => {}
         }
@@ -2069,6 +2162,7 @@ impl eframe::App for App {
                         Tab::Guide => self.guide_screen(ui, &mut actions),
                         Tab::Search => self.search_screen(ui, &mut actions),
                         Tab::Manage => self.manage_screen(ui, &mut actions),
+                        Tab::Recordings => self.recordings_screen(ui, &mut actions),
                     }
                 }
             });

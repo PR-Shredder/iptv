@@ -173,6 +173,17 @@ pub fn insets(_ctx: &eframe::egui::Context) -> eframe::egui::epaint::MarginF32 {
 #[cfg(not(target_os = "android"))]
 pub fn immersive(_on: bool) {}
 
+/// Where recordings are kept: a folder the viewer can find too.
+pub fn recordings_dir() -> std::path::PathBuf {
+    #[cfg(target_os = "android")]
+    return shared_dir().unwrap_or_else(data_dir).join("recordings");
+    #[cfg(not(target_os = "android"))]
+    {
+        let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map_or_else(data_dir, PathBuf::from);
+        home.join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" }).join("PulseTv")
+    }
+}
+
 #[cfg(windows)]
 pub fn keep_awake(on: bool) {
     #[link(name = "kernel32")]

@@ -59,6 +59,51 @@ api! {
     video_set_format_callbacks(Ptr, Setup, Option<Cleanup>);
 }
 
+/// Parts of libvlccore, for what libvlc 3 itself does not offer: recording.
+struct Core {
+    list_children: unsafe extern "C" fn(Ptr) -> *mut List,
+    list_release: unsafe extern "C" fn(*mut List),
+    create: unsafe extern "C" fn(Ptr, *const c_char, c_int) -> c_int,
+    set: unsafe extern "C" fn(Ptr, *const c_char, c_int, Value) -> c_int,
+    get: unsafe extern "C" fn(Ptr, *const c_char, c_int, *mut Value) -> c_int,
+    _library: Library,
+}
+
+impl Core {
+    unsafe fn load(library: Library) -> Result<Self> {
+        unsafe {
+            Ok(Self {
+                list_children: *library.get("vlc_list_children")?,
+                list_release: *library.get("vlc_list_release")?,
+                create: *library.get("var_Create")?,
+                set: *library.get("var_SetChecked")?,
+                get: *library.get("var_GetChecked")?,
+                _library: library,
+            })
+        }
+    }
+}
+
+/// `vlc_value_t`
+#[repr(C)]
+#[derive(Clone, Copy)]
+union Value {
+    integer: i64,
+    boolean: bool,
+    pointer: Ptr,
+}
+
+/// `vlc_list_t`
+#[repr(C)]
+struct List {
+    _type: c_int,
+    count: c_int,
+    values: *mut Value,
+}
+
+const BOOL: c_int = 0x20;
+const STRING: c_int = 0x40;
+
 type Lock = unsafe extern "C" fn(Ptr, *mut Ptr) -> Ptr;
 type Unlock = unsafe extern "C" fn(Ptr, Ptr, *const Ptr);
 type Display = unsafe extern "C" fn(Ptr, Ptr);
@@ -125,6 +170,8 @@ pub enum State {
 
 pub struct Vlc {
     api: &'static Api,
+    /// Missing when this VLC can't record.
+    core: Option<&'static Core>,
     instance: Ptr,
     direct: bool,
 }
@@ -159,6 +206,8 @@ impl Vlc {
                 }
             };
             loaded.0 = Some(api);
+            static CORE: std::sync::OnceLock<Option<Core>> = std::sync::OnceLock::new();
+            let core = CORE.get_or_init(|| open_core().and_then(|library| Core::load(library)).inspect_err(|error| log::warn!("no recording: {error:#}")).ok()).as_ref();
             let mut args = vec![c"--quiet", c"--no-video-title-show", c"--network-caching=1500"];
             let normal = args.len();
             if direct {
@@ -181,7 +230,7 @@ impl Vlc {
                 bail!(t!("The video library (libvlc) could not start.", "De videobibliotheek (libvlc) kon niet starten."));
             }
             (api.set_user_agent)(instance, c"PulseTv".as_ptr(), concat!("PulseTv/", env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast());
-            let vlc = Box::leak(Box::new(Self { api, instance, direct }));
+            let vlc = Box::leak(Box::new(Self { api, core, instance, direct }));
             loaded.1[direct as usize] = Some(vlc);
             Ok(vlc)
         }
@@ -242,7 +291,7 @@ impl Vlc {
             (api.media_release)(media);
             (api.video_set_callbacks)(player, lock, None, display, screen.cast());
             (api.video_set_format_callbacks)(player, setup, None);
-            let started = Player { vlc: self, player, screen, front };
+            let started = Player { vlc: self, player, screen, front, has_recorded: Default::default() };
             started.set_sound_device(device);
             (api.media_player_play)(player);
             Ok(started)
@@ -266,6 +315,18 @@ unsafe fn open_library() -> Result<Library> {
     }
     // The flag makes Windows look for libvlccore.dll next to libvlc.dll.
     Ok(unsafe { WindowsLibrary::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH)? }.into())
+}
+
+/// libvlccore, which libvlc brought along.
+unsafe fn open_core() -> Result<Library> {
+    #[cfg(windows)]
+    return Ok(libloading::os::windows::Library::open_already_loaded("libvlccore.dll")?.into());
+    #[cfg(target_os = "android")]
+    return Ok(unsafe { Library::new("libvlc.so")? });
+    #[cfg(target_os = "macos")]
+    return Ok(libloading::os::unix::Library::this().into());
+    #[cfg(not(any(windows, target_os = "android", target_os = "macos")))]
+    Ok(unsafe { Library::new("libvlccore.so.9")? })
 }
 
 #[cfg(target_os = "android")]
@@ -375,6 +436,7 @@ pub struct Player {
     player: Ptr,
     screen: *mut Screen,
     front: Arc<Mutex<Front>>,
+    has_recorded: std::cell::Cell<bool>,
 }
 
 impl Player {
@@ -399,6 +461,50 @@ impl Player {
             7 => State::Failed,
             _ => State::Loading,
         }
+    }
+
+    /// The part of VLC that reads the stream, as long as `work` runs.
+    fn with_input<T>(&self, work: impl FnOnce(&Core, Ptr, bool) -> T) -> Option<T> {
+        let core = self.vlc.core?;
+        unsafe {
+            let list = (core.list_children)(self.player);
+            let children = list.as_ref().filter(|l| l.count > 0).map_or(&[][..], |l| std::slice::from_raw_parts(l.values, l.count as usize));
+            let found = children.iter().find_map(|child| {
+                // Only the input has this variable.
+                let mut on = Value { integer: 0 };
+                ((core.get)(child.pointer, c"record".as_ptr(), BOOL, &mut on) == 0).then_some((child.pointer, on.boolean))
+            });
+            let result = found.map(|(input, on)| work(core, input, on));
+            if !list.is_null() {
+                (core.list_release)(list);
+            }
+            result
+        }
+    }
+
+    pub fn can_record(&self) -> bool {
+        self.vlc.core.is_some()
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.with_input(|_, _, on| on).unwrap_or(false)
+    }
+
+    /// Also writes what plays from now on to a file in this folder, without a second connection.
+    pub fn record(&self, dir: &std::path::Path) -> bool {
+        let Ok(path) = CString::new(dir.to_string_lossy().as_bytes()) else { return false };
+        let started = self.with_input(|core, input, _| unsafe {
+            let name = c"input-record-path".as_ptr();
+            (core.create)(input, name, STRING);
+            (core.set)(input, name, STRING, Value { pointer: path.as_ptr().cast_mut().cast() }) == 0
+                && (core.set)(input, c"record".as_ptr(), BOOL, Value { boolean: true }) == 0
+        });
+        self.has_recorded.set(true);
+        started.unwrap_or(false)
+    }
+
+    pub fn stop_recording(&self) {
+        self.with_input(|core, input, _| unsafe { (core.set)(input, c"record".as_ptr(), BOOL, Value { integer: 0 }) });
     }
 
     pub fn set_paused(&self, paused: bool) {
@@ -547,6 +653,7 @@ unsafe impl Send for Stopping {}
 impl Drop for Player {
     fn drop(&mut self) {
         let (vlc, stopping) = (self.vlc, Stopping(self.player, self.screen));
+        let (done, finished) = std::sync::mpsc::channel();
         // Stopping waits for VLC's threads, which can take seconds on a dead connection.
         std::thread::spawn(move || {
             let Stopping(player, screen) = { stopping };
@@ -556,7 +663,12 @@ impl Drop for Player {
                 // No more callbacks after stop, so nobody uses the screen any longer.
                 drop(Box::from_raw(screen));
             }
+            let _ = done.send(());
         });
+        // The app may be closing, and without its last part a recording can't be played.
+        if self.has_recorded.get() {
+            let _ = finished.recv_timeout(std::time::Duration::from_secs(5));
+        }
     }
 }
 
@@ -578,6 +690,7 @@ fn track_name(name: &str, number: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::{State, Tracks, Vlc, track_name};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     fn wait(what: &str, done: impl Fn() -> bool) {
@@ -609,6 +722,35 @@ mod tests {
         }
         player.set_track(Tracks::Subtitles, -1);
         wait("subtitles off", || player.track(Tracks::Subtitles) == -1);
+    }
+
+    /// Needs VLC too.
+    #[test]
+    #[ignore]
+    fn records_what_plays() {
+        let dir = std::env::temp_dir().join(format!("pulsetv-record-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = url::Url::from_file_path(std::path::absolute("tests/tracks.mp4").unwrap()).unwrap();
+        let play = |url: &str| Vlc::load(false).unwrap().play(url, 0, "", || ()).unwrap();
+        let player = play(file.as_str());
+        wait("playing", || player.state() == State::Playing && player.time() > 0);
+        assert!(!player.is_recording());
+        assert!(player.record(&dir));
+        // VLC keeps the first half minute in memory, and writes it when the recording stops.
+        std::thread::sleep(Duration::from_secs(4));
+        assert!(player.is_recording());
+        player.stop_recording();
+        drop(player);
+        let made = std::fs::read_dir(&dir).unwrap().flatten().next().unwrap().path();
+        let pictures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = pictures.clone();
+        let on_frame = move || _ = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let player = Vlc::load(false).unwrap().play(url::Url::from_file_path(&made).unwrap().as_str(), 0, "", on_frame).unwrap();
+        wait("the recorded picture", || pictures.load(std::sync::atomic::Ordering::Relaxed) > 5);
+        wait("its length", || player.length() > 2000);
+        drop(player);
+        // Windows keeps the file until VLC has let go of it, in the background.
+        wait("removing the recording", || std::fs::remove_dir_all(&dir).is_ok() || !dir.exists());
     }
 
     #[test]
