@@ -11,6 +11,7 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - Live-tv naast de zenderlijst, met het programma van nu en straks. Klik op het beeld voor groot beeld.
 - Live-tv **opnemen** met de rode knop, en terugkijken bij **Kijk terug**. Je kunt ondertussen door de app bladeren. De opname stopt als je van zender wisselt, de app sluit of hem op Android naar de achtergrond stuurt. Opnames staan in `Video's/PulseTv` (Windows), `Films/PulseTv` (Mac) of de app-map (Android).
 - Een programma dat later komt opzoeken bij **Zoeken** of **Gids** en vooraf laten **opnemen**, ook terwijl je iets anders kijkt. De app moet dan open staan (op de computer mag hij geminimaliseerd zijn). Kijk je ondertussen iets anders, dan gebruikt dat twee verbindingen bij je aanbieder.
+- Is je aanbieder een eigen **HSS-server** en mag je daar opnemen, dan neemt de server op: met de rode knop, vanuit **Gids** en vanuit **Zoeken**. De app mag dan dicht. Je kijkt de opname terug bij **Kijk terug**, onder **Op de server**. Daar zet je het ook uit, als je liever op dit apparaat opneemt.
 - Een speler met zwevende glazen knoppen: 10 seconden terug of vooruit, pauze, een tijdbalk en volledig scherm.
 - Geluidsspoor, ondertiteling, volume en het apparaat voor het geluid kiezen in de speler. De app onthoudt je keuze.
 - **Direct geluid** stuurt Dolby en DTS onbewerkt naar een receiver of soundbar.

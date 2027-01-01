@@ -116,7 +116,7 @@ pub fn epg_url(p: &Playlist) -> String {
     format!("{}/xmltv.php?{}", p.source, credentials(p))
 }
 
-fn call(p: &Playlist, action: &str) -> Result<Value> {
+pub fn call(p: &Playlist, action: &str) -> Result<Value> {
     let reader = fetch(&format!("{}/player_api.php?{}{action}", p.source, credentials(p)))?;
     serde_json::from_reader(reader).context(t!("The server gave an unexpected answer. Is this an Xtream Codes server?", "De server gaf een onverwacht antwoord. Is dit een Xtream Codes-server?"))
 }
@@ -130,15 +130,15 @@ fn credentials(p: &Playlist) -> String {
     format!("username={}&password={}", encode(&p.username), encode(&p.password))
 }
 
-fn stream_url(p: &Playlist, kind: &str, id: &str, extension: &str) -> String {
+pub fn stream_url(p: &Playlist, kind: &str, id: &str, extension: &str) -> String {
     format!("{}/{kind}/{}/{}/{}.{}", p.source, encode(&p.username), encode(&p.password), encode(id), encode(extension))
 }
 
-fn list(v: &Value) -> &[Value] {
+pub fn list(v: &Value) -> &[Value] {
     v.as_array().map_or(&[], Vec::as_slice)
 }
 
-fn text(v: &Value, name: &str) -> Option<String> {
+pub fn text(v: &Value, name: &str) -> Option<String> {
     let text = match &v[name] {
         Value::String(s) => s.trim().to_owned(),
         Value::Number(n) => n.to_string(),

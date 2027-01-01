@@ -55,6 +55,8 @@ pub struct PlayerScreen {
     heights: [usize; 2],
     /// The folder of the recording that is being made, and since when.
     recording: Option<(PathBuf, Instant)>,
+    /// Recording is done by the server: who it is for now, or nobody yet. Nothing when this device does it.
+    pub on_server: Option<Option<String>>,
     /// A short message in view.
     message: Option<(&'static str, Instant)>,
 }
@@ -95,6 +97,9 @@ pub enum Outcome {
     /// Go this many channels further.
     Channel(i32),
     DirectSound(bool),
+    /// Record this channel on the server, with what is on.
+    ServerRecord(Item, Option<Program>),
+    ServerStop(String),
     SetText(&'static str, String),
     /// Store this position and length.
     Save(i64, i64),
@@ -138,6 +143,7 @@ impl PlayerScreen {
             source: [0; 2],
             heights: [0; 2],
             recording: None,
+            on_server: None,
             message: None,
         };
         platform::keep_awake(true);
@@ -180,6 +186,10 @@ impl PlayerScreen {
     /// The folder of the recording that is being made.
     pub fn recording(&self) -> Option<&Path> {
         self.recording.as_ref().map(|r| r.0.as_path())
+    }
+
+    fn is_on_server(&self) -> bool {
+        matches!(self.on_server, Some(Some(_)))
     }
 
     fn toggle_recording(&mut self, on_now: Option<&Program>) {
@@ -245,7 +255,7 @@ impl PlayerScreen {
             let lines = texture.resolution()[1];
             let quality = if lines >= 1080 { "FHD" } else if lines >= 720 { "HD" } else { "SD" };
             let mut left = area.left() + 14.0;
-            for (text, live) in [(if self.recording.is_some() { "REC" } else { "LIVE" }, true), (quality, false)] {
+            for (text, live) in [(if self.recording.is_some() || self.is_on_server() { "REC" } else { "LIVE" }, true), (quality, false)] {
                 if live && !self.is_live() {
                     continue;
                 }
@@ -647,8 +657,10 @@ impl PlayerScreen {
         if self.error.is_none() && !self.is_waiting() {
             let right = pos2(area.right() - 24.0, if wide { bar.top() - 38.0 } else { text.top() - 32.0 });
             self.menus(ui, right, outcomes);
-            if self.is_live() && self.player.as_ref().is_some_and(Player::can_record) {
-                let on = self.recording.is_some();
+            // What this device is recording already is finished here.
+            let server = self.on_server.clone().filter(|_| self.recording.is_none());
+            if self.is_live() && (server.is_some() || self.player.as_ref().is_some_and(Player::can_record)) {
+                let on = self.recording.is_some() || server.as_ref().is_some_and(Option::is_some);
                 let center = right - vec2(4.0 * 56.0, 0.0);
                 let clicked = self.glass_button(ui, center, 46.0, "", if on { t!("Stop recording", "Opname stoppen") } else { t!("Record", "Opnemen") }).clicked();
                 if on {
@@ -657,7 +669,17 @@ impl PlayerScreen {
                     ui.painter().circle_filled(center, 9.0, ACCENT);
                 }
                 if clicked {
-                    self.toggle_recording(programme);
+                    match server {
+                        None => self.toggle_recording(programme),
+                        Some(Some(id)) => {
+                            outcomes.push(Outcome::ServerStop(id));
+                            self.message = Some((t!("Saved in Replay", "Bewaard bij Kijk terug"), Instant::now()));
+                        }
+                        Some(None) => {
+                            outcomes.push(Outcome::ServerRecord(self.item.clone(), programme.cloned()));
+                            self.message = Some((t!("The server is recording", "De server neemt op"), Instant::now()));
+                        }
+                    }
                 }
             }
         }
@@ -676,7 +698,7 @@ impl PlayerScreen {
         };
         if self.is_live() {
             painter.circle_filled(bar.left_center() + vec2(20.0, 0.0), 4.0, ACCENT);
-            let left = bar.left() + 32.0 + number(bar.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, self.recording.as_ref().map_or("Live".into(), |r| format!("REC {}", clock(r.1.elapsed().as_millis() as i64))));
+            let left = bar.left() + 32.0 + number(bar.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, self.recording.as_ref().map_or_else(|| if self.is_on_server() { "REC".into() } else { "Live".into() }, |r| format!("REC {}", clock(r.1.elapsed().as_millis() as i64))));
             if let Some(p) = programme {
                 let start = left + 18.0 + number(pos2(left + 18.0, bar.center().y), Align2::LEFT_CENTER, time_of(p.start));
                 let end = bar.right() - 18.0 - number(bar.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, time_of(p.end));
