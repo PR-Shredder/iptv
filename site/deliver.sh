@@ -10,15 +10,18 @@ trap 'rm -rf "$work"' EXIT
 push=${DAYLIT_PUSH:-$work/daylit-push.mjs}
 [ -f "$push" ] || curl -fsS -o "$push" https://mijn.daylit.nl/downloads/daylit-push.mjs
 
+stores=()
 mkdir -p "$work/package/site/test"
 cd "$work/package"
 printf 'name=pulsetv\nversion=%s\nsite=pulsetv\n' "$test" > DEPLOY
 store() { # A large file goes to Daylit once; the package only names it.
-  [ -n "${DRY_RUN:-}" ] || node "$push" file pulsetv "$1"
+  [ -n "${DRY_RUN:-}" ] || { node "$push" file pulsetv "$1" & stores+=($!); }
   echo "download=$2 $(sha256sum "$1" | cut -c1-64)" >> DEPLOY
 }
 for file in PulseTv-setup.exe PulseTv-windows-x64.zip PulseTv-macos.zip PulseTv-android.apk mijn-iptv.exe; do store "$files/$file" "download/$version/$file"; done
-for file in t.PulseTv-setup.exe t.PulseTv-android.apk t.mijn-iptv.exe; do store "$test_files/$file" "test/download/$test/$file"; done
+for file in t.PulseTv-setup.exe t.PulseTv-android.apk t.mijn-iptv.exe; do store "$test_files/$file" "download/$test/$file"; done
+# Daylit takes minutes to check a file, so they all go at once.
+for store in "${stores[@]}"; do wait "$store"; done
 cp "$here/deploy.sh" .
 cp "$here"/{OpenSans-Regular.ttf,OpenSans-Semibold.ttf,app.jpg,icon.png} site/
 sed "s/@VERSION@/$version/g" "$here/index.html" > site/index.html

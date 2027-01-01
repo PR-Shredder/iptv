@@ -13,7 +13,7 @@ pub const VERSION: &str = match TEST_VERSION {
     Some(version) => version,
     None => env!("CARGO_PKG_VERSION"),
 };
-const SITE: &str = if TEST { "https://pulsetv.ondaylit.nl/test/" } else { "https://pulsetv.ondaylit.nl/" };
+const SITE: &str = if TEST { "https://t.pulsetv.ondaylit.nl/" } else { "https://pulsetv.ondaylit.nl/" };
 /// The files of a test version start with this too.
 const PREFIX: &str = if TEST { "t." } else { "" };
 const FILE: &str = if cfg!(target_os = "android") {

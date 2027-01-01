@@ -109,7 +109,7 @@ cargo test -- --include-ignored
 
 Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en bewaart het als release `v<versie>`. Download die bestanden en lever ze met `site/deliver.sh` aan Daylit. Dat zet ze alleen op Test; met de knop in Mijn Daylit komen ze op [pulsetv.ondaylit.nl](https://pulsetv.ondaylit.nl) en ziet iedereen de nieuwe versie. De site bewaart de nieuwste en de vorige.
 
-Een testversie, **t.PulseTv**, maak je met `site/test.sh <nummer>`. Die staat als aparte app naast de gewone, met eigen gegevens en updates. De bestanden:
+Een testversie, **t.PulseTv**, maak je met `site/test.sh <nummer>`. Die staat als aparte app naast de gewone, met eigen gegevens, en haalt zijn updates van [t.pulsetv.ondaylit.nl](https://t.pulsetv.ondaylit.nl). De bestanden:
 
 - `PulseTv-setup.exe`: het installatieprogramma voor Windows
 - `PulseTv-windows-x64.zip`: de hele map, voor Windows zonder installatie
