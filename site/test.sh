@@ -25,4 +25,4 @@ cp "$CARGO_TARGET_DIR/x86_64-pc-windows-gnu/release/mijn-iptv.exe" "$out/app/"
 cp -r "$vlc/build/x64" "$out/app/libvlc"
 cp "$out/app/mijn-iptv.exe" "$out/files/t.mijn-iptv.exe"
 makensis -V2 -DNAME=t.PulseTv -DVERSION="$version" -DFOURTH="$1" -DSOURCE="$out/app" -DOUTPUT="$out/files/t.PulseTv-setup.exe" windows/setup.nsi
-echo "Klaar. Op de site zetten: site/deliver.sh <versie> <map> $PULSETV_TEST $out/files"
+echo "Klaar. Op de site zetten: site/deliver.sh $PULSETV_TEST $out/files"
