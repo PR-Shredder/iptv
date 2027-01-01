@@ -1261,7 +1261,7 @@ impl App {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     ui.add_space(margin - 6.0);
                     for episode in detail.info.episodes.iter().filter(|e| e.group == name) {
-                        if episode_card(ui, episode).clicked() {
+                        if episode_card(ui, episode, &item.name).clicked() {
                             actions.push(Action::Play { item: episode.clone(), parent: Some(item.clone()), from_start: false });
                         }
                     }
@@ -1884,7 +1884,27 @@ fn facts(ui: &mut Ui, detail: &Detail) {
     }
 }
 
-fn episode_card(ui: &mut Ui, episode: &Item) -> egui::Response {
+/// "Dark (DE) - S01E02 - Lügen" becomes "2. Lügen" on the page of "Dark (DE)".
+fn episode_title(name: &str, series: &str) -> String {
+    let separators = [' ', '-', ':', '|', '.', '_'];
+    let rest = name.strip_prefix(series).unwrap_or(name).trim_matches(separators);
+    let number = |text: &str| text.chars().take_while(char::is_ascii_digit).count();
+    let parsed = (|| {
+        let after = rest.strip_prefix(['S', 's'])?;
+        let digits = number(after);
+        let after = after[digits..].trim_start().strip_prefix(['E', 'e']).filter(|_| digits > 0)?;
+        let digits = number(after);
+        Some((after[..digits].parse::<u32>().ok()?, after[digits..].trim_matches(separators)))
+    })();
+    match parsed {
+        Some((n, "")) => format!("Aflevering {n}"),
+        Some((n, title)) => format!("{n}. {title}"),
+        None if rest.is_empty() => name.to_owned(),
+        None => rest.to_owned(),
+    }
+}
+
+fn episode_card(ui: &mut Ui, episode: &Item, series: &str) -> egui::Response {
     let (rect, response) = clickable(ui, vec2(262.0, 236.0), &episode.name);
     let image = Rect::from_min_size(rect.min + Vec2::splat(6.0), vec2(250.0, 141.0));
     ui.painter().rect_filled(image, 12.0, SURFACE);
@@ -1895,7 +1915,7 @@ fn episode_card(ui: &mut Ui, episode: &Item) -> egui::Response {
         ui.painter().text(image.center() + vec2(2.0, 0.0), egui::Align2::CENTER_CENTER, icons::PLAY, glyph_font(18.0), Color32::WHITE);
     }
     let text = Rect::from_min_max(pos2(image.left() + 2.0, image.bottom() + 8.0), image.max + vec2(-2.0, 90.0));
-    line(ui, text, &episode.name, 15.0, TEXT);
+    line(ui, text, &episode_title(&episode.name, series), 15.0, TEXT);
     let galley = ui.painter().layout_job(text_job(episode.description.as_deref().unwrap_or_default(), FontId::proportional(13.0), MUTED, text.width(), 2));
     ui.painter().galley(text.min + vec2(0.0, 24.0), galley, MUTED);
     response
@@ -2165,4 +2185,23 @@ fn apply_style(ctx: &egui::Context) {
         w.inactive.bg_fill = RAISED;
         w.hovered.fg_stroke.color = Color32::WHITE;
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::episode_title;
+
+    #[test]
+    fn shortens_episode_names() {
+        for (name, expected) in [
+            ("Dark (DE) - S01E02 - Lügen", "2. Lügen"),
+            ("Dark (DE) - S01E02", "Aflevering 2"),
+            ("S01 E12 Ende", "12. Ende"),
+            ("3. Gestern", "3. Gestern"),
+            ("Special", "Special"),
+            ("Dark (DE)", "Dark (DE)"),
+        ] {
+            assert_eq!(episode_title(name, "Dark (DE)"), expected);
+        }
+    }
 }
