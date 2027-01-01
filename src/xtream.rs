@@ -51,14 +51,39 @@ fn load(p: &Playlist, kind: Kind, categories: &str, action: &str, id_field: &str
         .collect())
 }
 
-pub fn movie_description(p: &Playlist, id: &str) -> Result<Option<String>> {
-    let v = call(p, &format!("&action=get_vod_info&vod_id={}", encode(id)))?;
-    Ok(text(&v["info"], "plot").or_else(|| text(&v["info"], "description")))
+/// What the server knows about a film or series beyond the list.
+#[derive(Clone, Default)]
+pub struct Info {
+    pub episodes: Vec<Item>,
+    pub description: Option<String>,
+    /// A wide picture, unlike the poster in the list.
+    pub backdrop: Option<String>,
+    /// Year, genre and length, as far as known.
+    pub facts: Vec<String>,
+    pub rating: Option<String>,
 }
 
-pub fn episodes(p: &Playlist, series: &Item) -> Result<Vec<Item>> {
-    let id = series.remote_id.as_deref().context("Deze serie heeft geen afleveringen.")?;
-    let v = call(p, &format!("&action=get_series_info&series_id={}", encode(id)))?;
+pub fn info(p: &Playlist, item: &Item) -> Result<Info> {
+    let id = encode(item.remote_id.as_deref().context("Deze titel heeft geen gegevens.")?);
+    let series = item.kind == Kind::Series;
+    let v = call(p, &if series { format!("&action=get_series_info&series_id={id}") } else { format!("&action=get_vod_info&vod_id={id}") })?;
+    let i = &v["info"];
+    let first = |names: &[&str]| names.iter().find_map(|name| text(i, name));
+    let year = first(&["releasedate", "releaseDate", "release_date"]).and_then(|d| d.get(..4).map(str::to_owned));
+    let minutes = text(i, "duration_secs").and_then(|s| s.parse::<i64>().ok()).map(|s| s / 60).filter(|m| *m > 0);
+    let length = minutes.map(|m| if m >= 60 { format!("{} u {} min", m / 60, m % 60) } else { format!("{m} min") });
+    // A list of addresses, or just one.
+    let backdrop = i["backdrop_path"][0].as_str().or(i["backdrop_path"].as_str());
+    Ok(Info {
+        episodes: if series { episodes(p, item, &v) } else { vec![] },
+        description: first(&["plot", "description"]),
+        backdrop: backdrop.and_then(http_url),
+        facts: [year, text(i, "genre"), length].into_iter().flatten().collect(),
+        rating: text(i, "rating").and_then(|r| r.parse::<f32>().ok()).filter(|r| *r > 0.0).map(|r| format!("{r:.1}")),
+    })
+}
+
+fn episodes(p: &Playlist, series: &Item, v: &Value) -> Vec<Item> {
     // "episodes" is an object keyed by season, or an array of seasons.
     let mut seasons: Vec<&Value> = match &v["episodes"] {
         Value::Object(map) => map.values().collect(),
@@ -66,7 +91,7 @@ pub fn episodes(p: &Playlist, series: &Item) -> Result<Vec<Item>> {
     };
     // Object keys come out in text order ("10" before "2").
     seasons.sort_by_key(|s| text(&s[0], "season").and_then(|n| n.parse::<i64>().ok()));
-    Ok(seasons
+    seasons
         .into_iter()
         .flat_map(list)
         .filter_map(|e| {
@@ -75,7 +100,7 @@ pub fn episodes(p: &Playlist, series: &Item) -> Result<Vec<Item>> {
                 kind: Kind::Episode,
                 name: text(e, "title").unwrap_or_else(|| format!("Aflevering {}", text(e, "episode_num").unwrap_or_default())),
                 group: format!("Seizoen {}", text(e, "season").unwrap_or_default()),
-                logo: series.logo.clone(),
+                logo: text(&e["info"], "movie_image").and_then(|u| http_url(&u)).or_else(|| series.logo.clone()),
                 description: text(&e["info"], "plot"),
                 url: stream_url(p, "series", &id, &text(e, "container_extension").unwrap_or("mp4".into())),
                 remote_id: Some(id),
@@ -84,7 +109,7 @@ pub fn episodes(p: &Playlist, series: &Item) -> Result<Vec<Item>> {
             item.key = make_key(p.id, &item);
             Some(item)
         })
-        .collect())
+        .collect()
 }
 
 pub fn epg_url(p: &Playlist) -> String {

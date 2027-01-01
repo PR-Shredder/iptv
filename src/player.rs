@@ -1,10 +1,11 @@
 //! Het afspeelscherm.
 
-use crate::app::{ACCENT, icon, icon_button, icons};
-use crate::db::{Item, Kind};
-use crate::platform;
+use crate::app::{ACCENT, BADGE, FULL, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
+use crate::db::{Item, Kind, Program, now};
+use crate::{glass, platform};
 use crate::vlc::{Player, State, Vlc};
-use eframe::egui::{self, Color32, Key, Rect, RichText, Sense, Ui, Vec2};
+use eframe::egui::epaint::RectShape;
+use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use std::time::{Duration, Instant};
 
 pub struct PlayerScreen {
@@ -60,6 +61,10 @@ impl PlayerScreen {
         self.item.kind == Kind::Live
     }
 
+    pub fn item(&self) -> &Item {
+        &self.item
+    }
+
     pub fn key(&self) -> &str {
         &self.item.key
     }
@@ -85,19 +90,64 @@ impl PlayerScreen {
         self.has_played.then_some(if self.is_live() { (0, 0) } else { (self.position, self.length) })
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, vlc: &anyhow::Result<&'static Vlc>) -> Vec<Outcome> {
-        let ctx = ui.ctx().clone();
+    /// Keeps playback, clock and stored position going; call once per frame.
+    fn tick(&mut self, ctx: &egui::Context, vlc: &anyhow::Result<&'static Vlc>) -> Vec<Outcome> {
         let mut outcomes = vec![];
         // Keeps the clock and the hiding of the controls going when no pictures arrive.
         ctx.request_repaint_after(Duration::from_millis(250));
         if std::mem::take(&mut self.suspended) {
-            self.start(vlc, &ctx);
+            self.start(vlc, ctx);
         }
         self.update(&mut outcomes);
+        outcomes
+    }
 
+    pub fn show_controls(&mut self) {
+        self.controls_until = Instant::now() + Duration::from_secs(4);
+    }
+
+    fn is_waiting(&self) -> bool {
+        self.error.is_none() && (!self.has_played || self.player.as_ref().is_some_and(|p| p.state() == State::Loading))
+    }
+
+    /// Plays inside another screen. The bool tells whether the picture was clicked.
+    pub fn preview(&mut self, ui: &mut Ui, area: Rect, vlc: &anyhow::Result<&'static Vlc>) -> (Vec<Outcome>, bool) {
+        let outcomes = self.tick(ui.ctx(), vlc);
+        ui.painter().rect_filled(area, 14.0, Color32::from_gray(10));
+        self.draw_picture(ui, area, 14.0);
+        if let Some(error) = &self.error {
+            ui.painter().text(area.center(), Align2::CENTER_CENTER, error, FontId::proportional(15.0), Color32::WHITE);
+        } else if self.is_waiting() {
+            ui.put(Rect::from_center_size(area.center(), Vec2::splat(40.0)), egui::Spinner::new().size(32.0).color(Color32::WHITE));
+        } else if let Some(texture) = &self.texture {
+            let lines = texture.resolution()[1];
+            let quality = if lines >= 1080 { "FHD" } else if lines >= 720 { "HD" } else { "SD" };
+            let mut left = area.left() + 14.0;
+            for (text, live) in [("LIVE", true), (quality, false)] {
+                let galley = ui.painter().layout_no_wrap(text.into(), FontId::new(13.0, semibold()), Color32::WHITE);
+                let rect = Rect::from_min_size(pos2(left, area.top() + 14.0), galley.size() + vec2(18.0, 8.0));
+                if live { ui.painter().rect_filled(rect, 7.0, BADGE) } else { ui.painter().add(glass::shape(rect, 7.0, glass_tint(), 1.0)) };
+                ui.painter().galley(rect.min + vec2(9.0, 4.0), galley, Color32::WHITE);
+                left = rect.right() + 8.0;
+            }
+        }
+        let response = ui.interact(area, ui.scope_id().with("preview"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Groot beeld"));
+        if response.hovered() || response.has_focus() {
+            let rect = Rect::from_center_size(area.right_top() + vec2(-34.0, 34.0), Vec2::splat(44.0));
+            panel(ui, rect, 22.0);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, icons::EXPAND, glyph_font(16.0), Color32::WHITE);
+        }
+        (outcomes, response.clicked())
+    }
+
+    /// The whole window. `on_now` is the current programme of a channel.
+    pub fn ui(&mut self, ui: &mut Ui, vlc: &anyhow::Result<&'static Vlc>, on_now: Option<&Program>) -> Vec<Outcome> {
+        let ctx = ui.ctx().clone();
+        let mut outcomes = self.tick(&ctx, vlc);
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, Color32::BLACK);
-        self.draw_picture(ui, area);
+        self.draw_picture(ui, area, 0.0);
 
         // Mouse movement, a tap or any key brings the controls back.
         let active = ctx.input(|i| {
@@ -105,7 +155,7 @@ impl PlayerScreen {
             i.pointer.is_moving() || i.events.iter().any(pressed)
         });
         if active || self.paused || self.dragging.is_some() || self.error.is_some() {
-            self.controls_until = Instant::now() + Duration::from_secs(4);
+            self.show_controls();
         }
         let shown = Instant::now() < self.controls_until;
         let touch = ui.interact(area, ui.scope_id().with("video"), Sense::click());
@@ -118,21 +168,25 @@ impl PlayerScreen {
 
         self.keys(&ctx, &mut outcomes);
         if let Some(error) = self.error.clone() {
-            let center = Rect::from_center_size(area.center(), Vec2::new(320.0_f32.min(area.width()), 120.0));
+            let center = Rect::from_center_size(area.center(), vec2(320.0_f32.min(area.width()), 120.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new(error).color(Color32::WHITE));
+                    ui.label(RichText::new(error).size(17.0).color(Color32::WHITE));
                     ui.add_space(12.0);
-                    if ui.button("Opnieuw proberen").clicked() {
+                    if primary_button(ui, "Opnieuw proberen").clicked() {
                         self.start(vlc, &ctx);
                     }
                 });
             });
-        } else if self.player.as_ref().is_some_and(|p| p.state() == State::Loading) || !self.has_played {
-            ui.put(Rect::from_center_size(area.center(), Vec2::splat(40.0)), egui::Spinner::new().size(36.0).color(ACCENT));
+        } else if self.is_waiting() {
+            ui.put(Rect::from_center_size(area.center(), Vec2::splat(44.0)), egui::Spinner::new().size(40.0).color(Color32::WHITE));
         }
-        if shown {
-            self.controls(ui, area - platform::insets(&ctx), &mut outcomes);
+        let opacity = ctx.animate_bool_with_time(ui.scope_id().with("controls"), shown, 0.25);
+        if opacity > 0.0 {
+            ui.scope(|ui| {
+                ui.set_opacity(opacity);
+                self.controls(ui, area, &mut outcomes, on_now);
+            });
         }
         outcomes
     }
@@ -175,7 +229,7 @@ impl PlayerScreen {
         self.error = Some(message.to_owned());
     }
 
-    fn draw_picture(&mut self, ui: &mut Ui, area: Rect) {
+    fn draw_picture(&mut self, ui: &mut Ui, area: Rect, radius: f32) {
         let Some(player) = &self.player else { return };
         let texture = &mut self.texture;
         let mut new_size = false;
@@ -193,11 +247,36 @@ impl PlayerScreen {
             self.aspect = player.pixel_aspect();
         }
         if let Some(texture) = texture {
-            let size = texture.resolution_vec2() * Vec2::new(self.aspect, 1.0);
+            let size = texture.resolution_vec2() * vec2(self.aspect, 1.0);
             let size = size * (area.width() / size.x).min(area.height() / size.y);
-            let uv = Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            ui.painter().image(texture.id(), Rect::from_center_size(area.center(), size), uv, Color32::WHITE);
+            let picture = Rect::from_center_size(area.center(), size);
+            // With bars beside the picture, only the frame around it is rounded.
+            let radius = if (area.size() - size).max_elem() < 4.0 { radius } else { 0.0 };
+            ui.painter().add(RectShape::filled(picture, radius, Color32::WHITE).with_texture(texture.id(), FULL));
         }
+    }
+
+    fn glass_button(&self, ui: &mut Ui, center: egui::Pos2, size: f32, glyph: &str, label: &str) -> egui::Response {
+        let rect = Rect::from_center_size(center, Vec2::splat(size));
+        let response = ui.interact(rect, ui.scope_id().with(label), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let pressed = response.is_pointer_button_down_on();
+        let rect = if pressed { rect.shrink(size * 0.04) } else { rect };
+        panel(ui, rect, size / 2.0);
+        if response.hovered() || response.has_focus() {
+            ui.painter().circle_filled(center, rect.width() / 2.0, Color32::from_white_alpha(28));
+        }
+        if response.has_focus() {
+            ui.painter().circle_stroke(center, size / 2.0 + 2.0, Stroke::new(2.0, Color32::WHITE));
+        }
+        // The triangle looks off-centre without a nudge.
+        let nudge = if glyph == icons::PLAY { size * 0.03 } else { 0.0 };
+        let skip = glyph == icons::REWIND || glyph == icons::FORWARD;
+        ui.painter().text(center + vec2(nudge, 0.0), Align2::CENTER_CENTER, glyph, glyph_font(size * if skip { 0.56 } else { 0.4 }), Color32::WHITE);
+        if skip {
+            ui.painter().text(center + vec2(0.0, 1.0), Align2::CENTER_CENTER, "10", FontId::new(size * 0.19, semibold()), Color32::WHITE);
+        }
+        response
     }
 
     fn toggle_pause(&mut self) {
@@ -236,49 +315,86 @@ impl PlayerScreen {
         }
     }
 
-    fn controls(&mut self, ui: &mut Ui, area: Rect, outcomes: &mut Vec<Outcome>) {
-        const HEIGHT: f32 = 64.0;
-        let bar = |ui: &mut Ui, rect: Rect, content: &mut dyn FnMut(&mut Ui)| {
-            ui.painter().rect_filled(rect, 0.0, Color32::from_black_alpha(180));
-            let layout = egui::Layout::left_to_right(egui::Align::Center);
-            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(12.0, 0.0))).layout(layout), content);
-        };
-        bar(ui, Rect::from_min_size(area.min, Vec2::new(area.width(), HEIGHT)), &mut |ui| {
-            if icon_button(ui, icons::BACK, "Terug").clicked() {
-                outcomes.push(Outcome::Close);
-            }
-            ui.add(egui::Label::new(RichText::new(&self.item.name).size(18.0).color(Color32::WHITE)).truncate());
-        });
-        bar(ui, Rect::from_min_max(egui::pos2(area.left(), area.bottom() - HEIGHT), area.max), &mut |ui| {
-            let playing = !self.paused;
-            let (glyph, label) = if playing { (icons::PAUSE, "Pauzeren") } else { (icons::PLAY, "Afspelen") };
-            if self.error.is_none() && icon_button(ui, glyph, label).clicked() {
+    fn controls(&mut self, ui: &mut Ui, full: Rect, outcomes: &mut Vec<Outcome>, on_now: Option<&Program>) {
+        let shade = |alpha| Color32::from_black_alpha(alpha);
+        fade(ui.painter(), full.with_max_y(full.top() + 140.0), [shade(130), shade(130), shade(0), shade(0)]);
+        fade(ui.painter(), full.with_min_y(full.bottom() - 220.0), [shade(0), shade(0), shade(190), shade(190)]);
+        let area = full - platform::insets(ui.ctx());
+        let wide = area.width() > 700.0;
+        let margin = if wide { 32.0 } else { 18.0 };
+        let area = area.shrink(margin);
+
+        if self.glass_button(ui, area.left_top() + vec2(24.0, 24.0), 48.0, icons::CLOSE, "Sluiten").clicked() {
+            outcomes.push(Outcome::Close);
+        }
+        if !cfg!(target_os = "android") && self.glass_button(ui, area.right_top() + vec2(-24.0, 24.0), 48.0, icons::EXPAND, "Volledig scherm").clicked() {
+            toggle_fullscreen(ui.ctx());
+        }
+
+        let seekable = !self.is_live() && self.length > 0;
+        if self.error.is_none() && !self.is_waiting() {
+            let (center, step) = (full.center(), if wide { 128.0 } else { 98.0 });
+            let (glyph, label) = if self.paused { (icons::PLAY, "Afspelen") } else { (icons::PAUSE, "Pauzeren") };
+            if self.glass_button(ui, center, 88.0, glyph, label).clicked() {
                 self.toggle_pause();
             }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !cfg!(target_os = "android") && icon_button(ui, icons::EXPAND, "Volledig scherm").clicked() {
-                    toggle_fullscreen(ui.ctx());
-                }
-                if self.is_live() || self.length <= 0 {
-                    if self.is_live() {
-                        ui.label(RichText::new("Live").color(ACCENT));
-                        ui.label(icon(icons::TV).size(14.0).color(ACCENT));
+            if seekable {
+                for (side, glyph, label) in [(-1.0, icons::REWIND, "10 seconden terug"), (1.0, icons::FORWARD, "10 seconden vooruit")] {
+                    if self.glass_button(ui, center + vec2(side * step, 0.0), 62.0, glyph, label).clicked() {
+                        self.seek(self.position + side as i64 * 10_000);
                     }
-                    return;
                 }
-                let mut value = self.dragging.unwrap_or(self.position);
-                ui.label(RichText::new(format!("{} / {}", clock(value), clock(self.length))).color(Color32::WHITE));
-                ui.visuals_mut().selection.bg_fill = ACCENT;
-                ui.spacing_mut().slider_width = ui.available_width() - 12.0;
-                let slider = ui.add(egui::Slider::new(&mut value, 0..=self.length).show_value(false).trailing_fill(true));
-                if slider.dragged() {
-                    self.dragging = Some(value);
-                } else if slider.drag_stopped() || slider.changed() {
-                    self.dragging = None;
-                    self.seek(value);
-                }
-            });
-        });
+            }
+        }
+
+        let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 44.0), area.max);
+        let programme = on_now.filter(|_| self.is_live());
+        let subtitle = self.parent.as_ref().map(|p| p.name.as_str()).or(programme.map(|p| p.title.as_str())).unwrap_or(&self.item.group);
+        let text = Rect::from_min_max(pos2(area.left() + 4.0, bar.top() - 66.0), pos2(area.right(), bar.top()));
+        let name = ui.painter().layout_job(text_job(&self.item.name, FontId::new(24.0, semibold()), Color32::WHITE, text.width(), 1));
+        ui.painter().galley(text.min, name, Color32::WHITE);
+        line(ui, text.translate(vec2(0.0, 33.0)), subtitle, 15.0, Color32::from_white_alpha(200));
+
+        if self.error.is_some() || (!seekable && !self.is_live()) {
+            return;
+        }
+        panel(ui, bar, 22.0);
+        let painter = ui.painter().clone();
+        let number = |at, align, text: String| painter.text(at, align, text, FontId::proportional(14.0), Color32::WHITE).width();
+        let track = |from: f32, to: f32| Rect::from_min_max(pos2(from, bar.center().y - 12.0), pos2(to, bar.center().y + 12.0));
+        let draw = |track: Rect, part: f32, thick: f32| {
+            let line = Rect::from_center_size(track.center(), vec2(track.width(), thick));
+            painter.rect_filled(line, thick / 2.0, Color32::from_white_alpha(70));
+            painter.rect_filled(line.with_max_x(line.left() + line.width() * part.clamp(0.0, 1.0)), thick / 2.0, Color32::WHITE);
+        };
+        if self.is_live() {
+            painter.circle_filled(bar.left_center() + vec2(20.0, 0.0), 4.0, ACCENT);
+            let left = bar.left() + 32.0 + number(bar.left_center() + vec2(32.0, 0.0), Align2::LEFT_CENTER, "Live".into());
+            if let Some(p) = programme {
+                let start = left + 18.0 + number(pos2(left + 18.0, bar.center().y), Align2::LEFT_CENTER, time_of(p.start));
+                let end = bar.right() - 18.0 - number(bar.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, time_of(p.end));
+                draw(track(start + 12.0, end - 12.0), p.part(now()), 5.0);
+            }
+            return;
+        }
+        let shown = self.dragging.unwrap_or(self.position);
+        // Fixed room for the numbers, so the bar does not move while they change.
+        let room = if self.length >= 3_600_000 { 84.0 } else { 62.0 };
+        number(bar.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, clock(shown));
+        number(bar.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, format!("-{}", clock(self.length - shown)));
+        let track = track(bar.left() + room, bar.right() - room);
+        let response = ui.interact(track, ui.scope_id().with("position"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::slider(true, shown as f64 / 1000.0, "Positie in seconden"));
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let value = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * self.length as f64;
+            self.dragging = Some(value as i64);
+        }
+        if (response.drag_stopped() || response.clicked())
+            && let Some(value) = self.dragging.take()
+        {
+            self.seek(value);
+        }
+        draw(track, shown as f32 / self.length as f32, if response.hovered() || response.dragged() { 9.0 } else { 5.0 });
     }
 
     /// Android stops drawing in the background: stop the sound too, and continue on return.
@@ -291,6 +407,10 @@ impl Drop for PlayerScreen {
     fn drop(&mut self) {
         platform::keep_awake(false);
     }
+}
+
+fn panel(ui: &Ui, rect: Rect, radius: f32) {
+    ui.painter().add(glass::shape(rect, radius, glass_tint(), ui.opacity()));
 }
 
 pub fn clock(ms: i64) -> String {

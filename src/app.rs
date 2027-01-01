@@ -4,7 +4,8 @@ use crate::db::{Db, Filter, Item, Kind, Playlist, Profile, Program, Query, now};
 use crate::player::{self, Outcome, PlayerScreen, clock};
 use crate::vlc::Vlc;
 use crate::update::{self, Update};
-use crate::{import, platform, xtream};
+use crate::xtream::{self, Info};
+use crate::{glass, import, platform};
 use anyhow::Result;
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use eframe::egui::{self, Align, Color32, FontFamily, FontId, Key, Layout, Rect, RichText, Sense, TextStyle, Ui, Vec2, pos2, vec2};
@@ -13,17 +14,23 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-pub const ACCENT: Color32 = Color32::from_rgb(0xF2, 0xA9, 0x3B);
-const ON_ACCENT: Color32 = Color32::from_rgb(0x1B, 0x12, 0x04);
-const BACKGROUND: Color32 = Color32::from_rgb(0x0E, 0x23, 0x28);
-const SURFACE: Color32 = Color32::from_rgb(0x17, 0x34, 0x3B);
-const RAISED: Color32 = Color32::from_rgb(0x2C, 0x4C, 0x54);
-const TEXT: Color32 = Color32::from_rgb(0xE4, 0xEC, 0xEB);
-const MUTED: Color32 = Color32::from_rgb(0xA3, 0xB8, 0xB8);
-const DIM: Color32 = Color32::from_rgb(0x6F, 0x8A, 0x8C);
+pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x30);
+/// Dark enough for small white letters.
+pub const BADGE: Color32 = Color32::from_rgb(0xDB, 0x25, 0x1A);
+const GOLD: Color32 = Color32::from_rgb(0xFF, 0xB8, 0x1C);
+const BACKGROUND: Color32 = Color32::BLACK;
+const SURFACE: Color32 = Color32::from_rgb(0x17, 0x17, 0x19);
+const RAISED: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x31);
+const TEXT: Color32 = Color32::from_rgb(0xF5, 0xF5, 0xF7);
+const MUTED: Color32 = Color32::from_rgb(0xAE, 0xAE, 0xB4);
+const DIM: Color32 = Color32::from_rgb(0x80, 0x80, 0x88);
 const ERROR: Color32 = Color32::from_rgb(0xFF, 0xB4, 0xA8);
 
 const PAGE: usize = 200;
+/// How many titles a row on the home and search screens holds.
+const ROW: usize = 24;
+const LOGO: &str = "bytes://logo.png";
+pub const FULL: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 const MONTHS: [&str; 12] =
     ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
 const WEEKDAYS: [&str; 7] = ["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag"];
@@ -44,6 +51,10 @@ pub mod icons {
     pub const REFRESH: &str = "\u{f2f1}";
     pub const LEFT: &str = "\u{f053}";
     pub const RIGHT: &str = "\u{f054}";
+    pub const SEARCH: &str = "\u{f002}";
+    pub const CLOSE: &str = "\u{f00d}";
+    pub const REWIND: &str = "\u{f0e2}";
+    pub const FORWARD: &str = "\u{f01e}";
 }
 
 pub fn icon(glyph: &str) -> RichText {
@@ -65,18 +76,42 @@ fn icon_button_colored(ui: &mut Ui, glyph: &str, label: &str, color: Color32) ->
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
+    Home,
     List(Kind),
     Guide,
+    Search,
     Manage,
 }
 
-const TABS: [(Tab, &str, &str); 5] = [
-    (Tab::List(Kind::Live), "Live", icons::TV),
-    (Tab::List(Kind::Movie), "Films", icons::FILM),
-    (Tab::List(Kind::Series), "Series", icons::SERIES),
-    (Tab::Guide, "Gids", icons::CALENDAR),
-    (Tab::Manage, "Beheer", icons::GEAR),
+const TABS: [(Tab, &str); 5] = [
+    (Tab::Home, "Voor jou"),
+    (Tab::List(Kind::Movie), "Films"),
+    (Tab::List(Kind::Series), "Series"),
+    (Tab::List(Kind::Live), "Live"),
+    (Tab::Guide, "Gids"),
 ];
+
+/// A titled row of cards that scrolls sideways.
+struct Row {
+    title: &'static str,
+    kind: Kind,
+    filter: Filter,
+    items: Vec<Item>,
+}
+
+#[derive(Default)]
+struct HomeState {
+    rows: Vec<Row>,
+    hero: Option<Detail>,
+    loaded: u64,
+}
+
+#[derive(Default)]
+struct SearchState {
+    text: String,
+    rows: Vec<Row>,
+    loaded: u64,
+}
 
 #[derive(Default)]
 struct ListState {
@@ -93,19 +128,21 @@ struct ListState {
 #[derive(Default)]
 struct GuideState {
     channels: Vec<Item>,
-    selected: usize,
     /// Days from today; the importer stores yesterday up to three days ahead.
     day: i64,
-    programs: Vec<Program>,
+    /// Per channel id, filled as channels scroll into view.
+    programs: HashMap<String, Vec<Program>>,
+    selected: Option<(Item, Program)>,
     loaded: u64,
-    /// What `programs` belongs to.
-    shown: Option<(String, NaiveDate)>,
+    /// The day `programs` belongs to.
+    shown: Option<NaiveDate>,
 }
 
 struct Detail {
     item: Item,
-    episodes: Vec<Item>,
+    info: Info,
     resume: i64,
+    season: usize,
     busy: bool,
     error: Option<String>,
 }
@@ -145,6 +182,10 @@ enum Action {
     CheckUpdate,
     Update(Update),
     HideUpdate,
+    /// With a search text.
+    Show(Kind, Filter, String),
+    Search,
+    Fullscreen,
 }
 
 enum UpdateState {
@@ -166,7 +207,7 @@ enum Message {
     GuideRefreshed,
     UpdateChecked(Result<Option<Update>>),
     UpdateInstalled(Result<()>),
-    Details { key: String, result: Result<(Vec<Item>, Option<String>)> },
+    Details { key: String, result: Result<Info> },
     #[cfg_attr(target_os = "android", expect(dead_code))]
     PickedFile(PathBuf),
 }
@@ -184,17 +225,23 @@ pub struct App {
     playlist: Option<Playlist>,
     profile: i64,
     favorites: HashSet<String>,
-    on_now: HashMap<String, String>,
+    on_now: HashMap<String, Program>,
     on_now_at: i64,
+    /// Programmes of one channel key, as read at a moment.
+    upcoming: (String, i64, Vec<Program>),
     /// Goes up whenever the lists are out of date.
     version: u64,
 
     tab: Tab,
+    home: HomeState,
+    search: SearchState,
     lists: [ListState; 3],
     guide: GuideState,
     detail: Option<Detail>,
     add: Option<AddForm>,
     player: Option<PlayerScreen>,
+    /// The player sits next to the channel list instead of filling the window.
+    docked: bool,
     new_profile: String,
     busy: Option<String>,
     question: Option<Question>,
@@ -216,6 +263,7 @@ impl App {
         let db_path = dir.join("mijn-iptv.db");
         let db = Db::open(&db_path)?;
         egui_extras::install_image_loaders(&ctx);
+        ctx.include_bytes(LOGO, include_bytes!("../assets/icon.png").as_slice());
         apply_style(&ctx);
         let (sender, messages) = channel();
         let mut app = Self {
@@ -232,13 +280,17 @@ impl App {
             favorites: HashSet::new(),
             on_now: HashMap::new(),
             on_now_at: 0,
+            upcoming: Default::default(),
             version: 0,
-            tab: Tab::List(Kind::Live),
+            tab: Tab::Home,
+            home: Default::default(),
+            search: Default::default(),
             lists: Default::default(),
             guide: Default::default(),
             detail: None,
             add: None,
             player: None,
+            docked: false,
             new_profile: String::new(),
             busy: None,
             question: None,
@@ -335,15 +387,14 @@ impl App {
                     }
                 }
                 Message::Details { key, result } => {
-                    if let Some(detail) = self.detail.as_mut().filter(|d| d.item.key == key) {
+                    let (info, error) = match result {
+                        Ok(info) => (info, None),
+                        Err(error) => (Info::default(), Some(error.to_string())),
+                    };
+                    for detail in [&mut self.detail, &mut self.home.hero].into_iter().flatten().filter(|d| d.item.key == key) {
                         detail.busy = false;
-                        match result {
-                            Ok((episodes, description)) => {
-                                detail.episodes = episodes;
-                                detail.item.description = description.or(detail.item.description.take());
-                            }
-                            Err(error) => detail.error = Some(error.to_string()),
-                        }
+                        detail.error = error.clone();
+                        detail.info = info.clone();
                     }
                 }
                 Message::Imported { playlist, is_new, result } => self.imported(playlist, is_new, result),
@@ -381,8 +432,17 @@ impl App {
 
     fn act(&mut self, action: Action) {
         match action {
-            Action::Open(item) if item.kind == Kind::Live => self.play(item, None, false),
-            Action::Open(item) => self.open_detail(item),
+            Action::Open(item) if item.kind == Kind::Live => {
+                let same = self.player.as_ref().is_some_and(|p| p.key() == item.key);
+                if same {
+                    self.act(Action::Fullscreen);
+                } else {
+                    let dock = self.can_dock(self.tab);
+                    self.play(item, None, false);
+                    self.docked = dock;
+                }
+            }
+            Action::Open(item) => self.detail = Some(self.load_detail(item)),
             Action::Play { item, parent, from_start } => self.play(item, parent, from_start),
             Action::Favorite(key) => {
                 let on = !self.favorites.contains(&key);
@@ -396,6 +456,7 @@ impl App {
                 for list in self.lists.iter_mut().filter(|l| l.filter == Filter::Favorites) {
                     list.loaded = 0;
                 }
+                self.home.loaded = 0;
             }
             Action::OpenAddForm => self.add = Some(AddForm::default()),
             Action::Import(playlist) => self.import(playlist),
@@ -409,6 +470,22 @@ impl App {
             Action::CheckUpdate => self.check_update(),
             Action::Update(update) => self.install_update(update),
             Action::HideUpdate => self.update_hidden = true,
+            Action::Show(kind, filter, search) => {
+                self.lists[kind as usize] = ListState { filter, search, ..Default::default() };
+                self.go_to(Tab::List(kind));
+            }
+            Action::Search => {
+                let kinds = [("Zenders", Kind::Live, Filter::All), ("Films", Kind::Movie, Filter::All), ("Series", Kind::Series, Filter::All)];
+                let found = self.rows(&kinds, &self.search.text);
+                self.search.rows = self.check(found);
+                self.search.loaded = self.version;
+            }
+            Action::Fullscreen => {
+                self.docked = false;
+                if let Some(player) = &mut self.player {
+                    player.show_controls();
+                }
+            }
         }
     }
 
@@ -433,22 +510,58 @@ impl App {
         });
     }
 
-    fn open_detail(&mut self, item: Item) {
+    /// Shows what the list knows at once; the rest follows from the server.
+    fn load_detail(&mut self, item: Item) -> Detail {
         let result = self.db.resume_position(self.profile, &item.key);
         let resume = self.check(result);
         let busy = item.remote_id.is_some();
         if let (true, Some(playlist)) = (busy, self.playlist.clone()) {
             let item = item.clone();
-            self.spawn(move || {
-                let result = if item.kind == Kind::Series {
-                    xtream::episodes(&playlist, &item).map(|episodes| (episodes, None))
-                } else {
-                    xtream::movie_description(&playlist, item.remote_id.as_deref().unwrap_or_default()).map(|text| (vec![], text))
-                };
-                Message::Details { key: item.key, result }
-            });
+            self.spawn(move || Message::Details { result: xtream::info(&playlist, &item), key: item.key });
         }
-        self.detail = Some(Detail { item, episodes: vec![], resume, busy, error: None });
+        Detail { item, info: Info::default(), resume, season: 0, busy, error: None }
+    }
+
+    fn rows(&self, wanted: &[(&'static str, Kind, Filter)], search: &str) -> Result<Vec<Row>> {
+        let Some(playlist) = &self.playlist else { return Ok(vec![]) };
+        let mut rows = vec![];
+        for &(title, kind, filter) in wanted {
+            let items = self.db.find(&Query { playlist: playlist.id, profile: self.profile, kind, search, group: None, filter }, 0, ROW)?;
+            if !items.is_empty() {
+                rows.push(Row { title, kind, filter, items });
+            }
+        }
+        Ok(rows)
+    }
+
+    /// These screens show the picture of a channel next to their own content.
+    fn can_dock(&self, tab: Tab) -> bool {
+        matches!(tab, Tab::List(Kind::Live) | Tab::Guide) && is_wide(&self.ctx)
+    }
+
+    fn docked_picture(&mut self, ui: &mut Ui, screen: Rect, actions: &mut Vec<Action>) {
+        let (Some(player), Some(vlc)) = (&mut self.player, &self.vlc) else { return };
+        let (outcomes, clicked) = player.preview(ui, screen, vlc);
+        if clicked {
+            actions.push(Action::Fullscreen);
+        }
+        for outcome in outcomes {
+            if let Outcome::Save(position, length) = outcome {
+                self.save_progress(position, length);
+            }
+        }
+    }
+
+    fn go_to(&mut self, tab: Tab) {
+        if self.docked && !self.can_dock(tab) {
+            self.close_player();
+        }
+        self.tab = tab;
+        self.detail = None;
+        self.add = None;
+        // Decoded posters take a lot of memory; what is still visible is read again from the network cache.
+        self.ctx.forget_all_images();
+        self.ctx.include_bytes(LOGO, include_bytes!("../assets/icon.png").as_slice());
     }
 
     fn play(&mut self, item: Item, parent: Option<Item>, from_start: bool) {
@@ -457,6 +570,7 @@ impl App {
         let vlc = self.vlc.get_or_insert_with(|| {
             Vlc::load().inspect_err(|error| log::error!("{error:#}"))
         });
+        self.docked = false;
         self.player = Some(PlayerScreen::new(item, parent, start, vlc, &self.ctx));
     }
 
@@ -471,6 +585,7 @@ impl App {
         for list in self.lists.iter_mut().filter(|l| l.filter == Filter::Recent) {
             list.loaded = 0;
         }
+        self.home.loaded = 0;
     }
 
     fn close_player(&mut self) {
@@ -478,6 +593,7 @@ impl App {
             self.save_progress(position, length);
         }
         self.player = None;
+        self.docked = false;
         player::leave_fullscreen(&self.ctx);
         if let Some(key) = self.detail.as_ref().map(|d| d.item.key.clone()) {
             let result = self.db.resume_position(self.profile, &key);
@@ -494,6 +610,8 @@ impl App {
             self.add = None;
         } else if self.detail.is_some() {
             self.detail = None;
+        } else if self.docked {
+            self.close_player();
         } else if cfg!(target_os = "android") {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -502,25 +620,265 @@ impl App {
     // ---- Screens ----
 
     fn navigation(&mut self, ui: &mut Ui, wide: bool) {
-        let size = if wide { vec2(76.0, 64.0) } else { vec2(ui.available_width() / TABS.len() as f32, 60.0) };
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
-        for (tab, label, glyph) in TABS {
-            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-            let selected = self.tab == tab;
-            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
-            let color = if selected { ACCENT } else if response.hovered() { TEXT } else { MUTED };
-            focus_ring(ui, &response);
-            let painter = ui.painter();
-            painter.text(rect.center() - vec2(0.0, 9.0), egui::Align2::CENTER_CENTER, glyph, FontId::new(20.0, FontFamily::Name("icons".into())), color);
-            painter.text(rect.center() + vec2(0.0, 15.0), egui::Align2::CENTER_CENTER, label, FontId::proportional(13.0), color);
-            if response.clicked() {
-                self.tab = tab;
-                self.detail = None;
-                self.add = None;
-                // Decoded posters take a lot of memory; what is still visible is read again from the network cache.
-                ui.ctx().forget_all_images();
+        if self.detail.is_some() || self.add.is_some() {
+            if round_button(ui, icons::BACK, "Terug").clicked() {
+                self.go_back();
             }
+            return;
         }
+        if wide {
+            let (logo, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+            picture(ui, logo, Some(LOGO), Some(9.0));
+            if ui.available_width() > 900.0 {
+                let now = Local::now();
+                let day = &WEEKDAYS[now.weekday().num_days_from_monday() as usize][..2];
+                ui.add_space(6.0);
+                ui.label(RichText::new(format!("{day} {} {}, {}", now.day(), MONTHS[now.month0() as usize], now.format("%H:%M"))).size(14.0).color(MUTED));
+            }
+            let pill = Rect::from_center_size(ui.max_rect().center(), vec2(444.0, 46.0));
+            ui.painter().add(glass::shape(pill, 23.0, glass_tint(), 1.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(pill.shrink(4.0)).layout(Layout::top_down(Align::Min)), |ui| self.tabs(ui, true));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let initial = self.profiles.iter().find(|p| p.id == self.profile).and_then(|p| p.name.chars().next()).unwrap_or('?').to_uppercase().to_string();
+            let button = egui::Button::new(RichText::new(initial).size(19.0).family(semibold()).color(Color32::WHITE)).fill(BADGE).corner_radius(20.0).min_size(Vec2::splat(40.0));
+            let (mut chosen, mut manage) = (None, false);
+            let (response, _) = egui::containers::menu::MenuButton::from_button(button).ui(ui, |ui| {
+                ui.set_min_width(180.0);
+                for profile in &self.profiles {
+                    if ui.add(egui::Button::selectable(profile.id == self.profile, &profile.name).min_size(vec2(180.0, 40.0))).clicked() {
+                        chosen = Some(profile.id);
+                    }
+                }
+                ui.separator();
+                manage = ui.add(egui::Button::new("Beheer").min_size(vec2(180.0, 40.0))).clicked();
+            });
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Profiel en beheer"));
+            if manage {
+                self.go_to(Tab::Manage);
+            }
+            if let Some(id) = chosen {
+                self.choose("profile", id);
+            }
+            for (tab, glyph, label) in [(Tab::Manage, icons::GEAR, "Beheer"), (Tab::Search, icons::SEARCH, "Zoeken")] {
+                // A phone has no room for it; it is in the profile menu too.
+                if tab == Tab::Manage && !wide {
+                    continue;
+                }
+                let response = round_button(ui, glyph, label);
+                if self.tab == tab {
+                    ui.painter().circle_stroke(response.rect.center(), 20.0, egui::Stroke::new(1.5, TEXT));
+                }
+                if response.clicked() {
+                    self.go_to(tab);
+                }
+            }
+            if !wide {
+                let rect = Rect::from_center_size(ui.available_rect_before_wrap().center(), vec2(ui.available_width(), 44.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)), |ui| {
+                    egui::ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| self.tabs(ui, false));
+                });
+            }
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, pill: bool) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for (tab, label) in TABS {
+                let selected = self.tab == tab;
+                let font = FontId::new(15.0, semibold());
+                let width = if pill { 436.0 / TABS.len() as f32 } else { ui.painter().layout_no_wrap(label.into(), font.clone(), TEXT).size().x + 10.0 };
+                let (rect, response) = ui.allocate_exact_size(vec2(width, if pill { 38.0 } else { 44.0 }), Sense::click());
+                response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
+                let color = match selected {
+                    true if pill => Color32::BLACK,
+                    false if !response.hovered() => MUTED,
+                    _ => TEXT,
+                };
+                if selected && pill {
+                    ui.painter().rect_filled(rect, 19.0, TEXT);
+                } else if selected {
+                    ui.painter().rect_filled(Rect::from_center_size(rect.center_bottom() - vec2(0.0, 3.0), vec2(width - 10.0, 3.0)), 1.5, ACCENT);
+                }
+                if response.has_focus() {
+                    ui.painter().rect_stroke(rect, 19.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+                }
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, color);
+                if response.clicked() {
+                    self.go_to(tab);
+                }
+            }
+        });
+    }
+
+    fn home_screen(&mut self, ui: &mut Ui, top: f32, actions: &mut Vec<Action>) {
+        if self.home.loaded != self.version {
+            self.home.loaded = self.version;
+            use Filter::{All, Favorites, Recent};
+            let result = self.rows(
+                &[
+                    ("Laatst bekeken films", Kind::Movie, Recent),
+                    ("Laatst bekeken series", Kind::Series, Recent),
+                    ("Laatst bekeken zenders", Kind::Live, Recent),
+                    ("Favoriete zenders", Kind::Live, Favorites),
+                    ("Favoriete films", Kind::Movie, Favorites),
+                    ("Favoriete series", Kind::Series, Favorites),
+                    ("Films", Kind::Movie, All),
+                    ("Series", Kind::Series, All),
+                    ("Zenders", Kind::Live, All),
+                ],
+                "",
+            );
+            self.home.rows = self.check(result);
+            // What you watched last comes first, then a favourite, then the first title with a picture.
+            let titles = || self.home.rows.iter().filter(|r| r.kind != Kind::Live).flat_map(|r| &r.items);
+            let best = titles().find(|i| i.logo.is_some()).or(titles().next()).cloned();
+            self.home.hero = match (best, self.home.hero.take()) {
+                (Some(item), Some(mut old)) if old.item.key == item.key => {
+                    let result = self.db.resume_position(self.profile, &item.key);
+                    old.resume = self.check(result);
+                    Some(old)
+                }
+                (Some(item), _) => Some(self.load_detail(item)),
+                (None, _) => None,
+            };
+        }
+        let area = ui.max_rect();
+        if self.home.rows.is_empty() {
+            ui.add_space(top + area.height() * 0.22);
+            ui.vertical_centered(|ui| {
+                let (logo, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
+                picture(ui, logo, Some(LOGO), Some(22.0));
+                ui.add_space(20.0);
+                ui.label(RichText::new("Welkom bij Mijn IPTV").size(30.0).family(semibold()));
+                let (text, button) = if self.playlist.is_none() { ("Voeg je eigen afspeellijst toe om te beginnen.", true) } else { ("Deze afspeellijst is leeg.", false) };
+                ui.label(RichText::new(text).size(17.0).color(MUTED));
+                ui.add_space(20.0);
+                if button && primary_button(ui, "Afspeellijst toevoegen").clicked() {
+                    actions.push(Action::OpenAddForm);
+                }
+            });
+            return;
+        }
+        let margin = side_margin(area.width());
+        egui::ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
+            if let Some(hero) = &self.home.hero {
+                let height = if area.width() > 700.0 { (area.height() * 0.84).clamp(400.0, 900.0) } else { (area.width() * 1.25).min(area.height() * 0.74) };
+                let (rect, _) = ui.allocate_exact_size(vec2(area.width(), height), Sense::hover());
+                backdrop(ui, rect, hero);
+                let text = rect.shrink2(vec2(margin, 20.0));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(text).layout(Layout::bottom_up(Align::Min)), |ui| {
+                    ui.horizontal(|ui| {
+                        if hero.item.url.is_empty() {
+                            if play_button(ui, "Bekijk serie").clicked() {
+                                actions.push(Action::Open(hero.item.clone()));
+                            }
+                            return;
+                        }
+                        if play_button(ui, if hero.resume > 0 { "Verder kijken" } else { "Afspelen" }).clicked() {
+                            actions.push(Action::Play { item: hero.item.clone(), parent: None, from_start: false });
+                        }
+                        if soft_button(ui, "Meer info").clicked() {
+                            actions.push(Action::Open(hero.item.clone()));
+                        }
+                    });
+                    ui.add_space(8.0);
+                    let width = ui.available_width().min(560.0);
+                    if let Some(text) = hero.info.description.as_ref().or(hero.item.description.as_ref()) {
+                        paragraph(ui, text, 15.0, Color32::from_white_alpha(215), width, 3);
+                    }
+                    facts(ui, hero);
+                    title(ui, &hero.item.name, if area.width() > 700.0 { 44.0 } else { 32.0 }, width.max(ui.available_width() * 0.6));
+                });
+            } else {
+                ui.add_space(top);
+            }
+            ui.add_space(12.0);
+            for (i, row) in self.home.rows.iter().enumerate() {
+                self.row(ui, ("home", i), row, margin, "", actions);
+            }
+            ui.add_space(40.0);
+        });
+    }
+
+    /// Only the cards in view load their pictures.
+    fn row(&self, ui: &mut Ui, id: (&str, usize), row: &Row, margin: f32, search: &str, actions: &mut Vec<Action>) {
+        let mut move_by = 0.0;
+        ui.spacing_mut().interact_size.y = 40.0;
+        ui.horizontal(|ui| {
+            ui.add_space(margin);
+            ui.label(RichText::new(row.title).size(20.0).family(semibold()));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(margin);
+                if ui.available_width() > 420.0 {
+                    for (glyph, label, side) in [(icons::RIGHT, "Verder", -1.0), (icons::LEFT, "Terug", 1.0)] {
+                        if icon_button(ui, glyph, &format!("{label} in {}", row.title)).clicked() {
+                            move_by = side * ui.ctx().content_rect().width() * 0.7;
+                        }
+                    }
+                }
+                if ui.add(egui::Button::new(RichText::new("Alles").color(ACCENT)).frame(false).min_size(vec2(44.0, 40.0))).clicked() {
+                    actions.push(Action::Show(row.kind, row.filter, search.to_owned()));
+                }
+            });
+        });
+        let size = if row.kind == Kind::Live { vec2(188.0, 124.0) } else { vec2(162.0, 276.0) };
+        egui::ScrollArea::horizontal().id_salt(id).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            if move_by != 0.0 {
+                ui.scroll_with_delta(vec2(move_by, 0.0));
+            }
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                ui.add_space(margin - 6.0);
+                for item in &row.items {
+                    if row.kind == Kind::Live { self.channel_tile(ui, size, item, actions) } else { self.poster(ui, size, item, actions) }
+                }
+                ui.add_space(margin);
+            });
+        });
+        ui.add_space(14.0);
+    }
+
+    fn channel_tile(&self, ui: &mut Ui, size: Vec2, item: &Item, actions: &mut Vec<Action>) {
+        let (rect, response) = clickable(ui, size, &item.name);
+        let card = rect.shrink(6.0);
+        panel(ui, card, 12.0, if response.hovered() { RAISED } else { SURFACE });
+        let logo = Rect::from_min_max(card.min + vec2(16.0, 14.0), card.max - vec2(16.0, 40.0));
+        if !picture(ui, logo, item.logo.as_deref(), None) {
+            ui.painter().text(logo.center(), egui::Align2::CENTER_CENTER, icons::TV, glyph_font(26.0), DIM);
+        }
+        line(ui, Rect::from_min_max(pos2(card.left() + 12.0, card.bottom() - 30.0), card.max - vec2(12.0, 0.0)), &item.name, 14.0, TEXT);
+        if response.clicked() {
+            actions.push(Action::Open(item.clone()));
+        }
+    }
+
+    fn search_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        ui.horizontal(|ui| {
+            ui.label(icon(icons::SEARCH).size(24.0).color(MUTED));
+            let field = egui::TextEdit::singleline(&mut self.search.text).font(FontId::new(26.0, semibold())).frame(egui::Frame::NONE).hint_text("Zoek zenders, films en series");
+            let response = ui.add_sized([ui.available_width(), 52.0], field);
+            if self.search.text.is_empty() && self.search.loaded == 0 && !cfg!(target_os = "android") {
+                response.request_focus();
+            }
+            if response.changed() || self.search.loaded != self.version {
+                actions.push(Action::Search);
+            }
+        });
+        ui.separator();
+        if self.search.text.trim().is_empty() {
+            return;
+        }
+        egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
+            if self.search.rows.is_empty() {
+                ui.add_space(40.0);
+                ui.vertical_centered(|ui| ui.label(RichText::new("Niets gevonden. Probeer een andere zoekterm.").color(MUTED)));
+            }
+            for (i, row) in self.search.rows.iter().enumerate() {
+                self.row(ui, ("search", i), row, 0.0, &self.search.text, actions);
+            }
+        });
     }
 
     fn load_list(&mut self, index: usize, kind: Kind, more: bool) {
@@ -551,14 +909,76 @@ impl App {
         list.items.extend(found);
     }
 
-    fn list_screen(&mut self, ui: &mut Ui, kind: Kind, actions: &mut Vec<Action>) {
-        let index = kind as usize;
-        self.load_list(index, kind, false);
-        if kind == Kind::Live && now() - self.on_now_at > 30 {
+    fn refresh_on_now(&mut self) {
+        if now() - self.on_now_at > 30 {
             self.on_now_at = now();
             let result = self.playlist.as_ref().map_or(Ok(HashMap::new()), |p| self.db.on_now(p.id, now()));
             self.on_now = self.check(result);
         }
+    }
+
+    fn now_on(&self, item: &Item) -> Option<&Program> {
+        self.on_now.get(&item.tvg_id.as_ref()?.to_ascii_lowercase())
+    }
+
+    /// Channels on the left, the picture and its programmes on the right.
+    fn live_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let area = ui.max_rect();
+        let (left, right) = area.split_left_right_at_x(area.left() + (area.width() * 0.36).clamp(330.0, 460.0));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(left).id_salt("channels"), |ui| self.list_screen(ui, Kind::Live, actions));
+        let right = Rect::from_min_max(right.min + vec2(20.0, 0.0), right.max - vec2(0.0, 16.0));
+        let screen = Rect::from_min_size(right.min, vec2(right.width(), (right.width() * 9.0 / 16.0).min(right.height() * 0.62)));
+        let Some(channel) = self.player.as_ref().map(|p| p.item().clone()) else {
+            ui.painter().rect_filled(screen, 14.0, SURFACE);
+            ui.painter().text(screen.center() - vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, icons::TV, glyph_font(34.0), DIM);
+            ui.painter().text(screen.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, "Kies een zender om te kijken", FontId::proportional(16.0), MUTED);
+            return;
+        };
+        self.docked_picture(ui, screen, actions);
+        if self.upcoming.0 != channel.key || now() - self.upcoming.1 > 30 {
+            let id = channel.tvg_id.as_deref().unwrap_or_default();
+            let result = self.db.programs(self.playlist.as_ref().map_or(0, |p| p.id), id, now(), now() + 12 * 3600);
+            self.upcoming = (channel.key.clone(), now(), self.check(result));
+        }
+        let info = Rect::from_min_max(pos2(right.left(), screen.bottom() + 14.0), right.max);
+        if info.height() < 60.0 {
+            return;
+        }
+        let (now_rect, next_rect) = info.split_left_right_at_fraction(0.54);
+        let block = |ui: &mut Ui, rect: Rect, id: &str, content: &mut dyn FnMut(&mut Ui)| {
+            panel(ui, rect, 14.0, SURFACE);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink(16.0)).id_salt(id), |ui| {
+                egui::ScrollArea::vertical().id_salt((id, &channel.key)).auto_shrink(false).show(ui, |ui| content(ui));
+            });
+        };
+        let (current, later): (Vec<_>, Vec<_>) = self.upcoming.2.iter().partition(|p| p.start <= now());
+        block(ui, now_rect, "now", &mut |ui| {
+            section(ui, &format!("Nu op {}", channel.name));
+            let Some(p) = current.first() else {
+                ui.label(RichText::new("Geen programma-informatie").size(17.0).color(MUTED));
+                return;
+            };
+            ui.label(RichText::new(&p.title).size(20.0).family(semibold()));
+            program_bar(ui, p);
+            if !p.description.is_empty() {
+                ui.label(RichText::new(&p.description).color(MUTED));
+            }
+        });
+        block(ui, next_rect.with_min_x(next_rect.left() + 14.0), "next", &mut |ui| {
+            section(ui, "Straks");
+            for p in &later {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(time_of(p.start)).family(semibold()));
+                    ui.add_space(6.0);
+                    ui.add(egui::Label::new(&p.title).truncate());
+                });
+            }
+        });
+    }
+
+    fn list_screen(&mut self, ui: &mut Ui, kind: Kind, actions: &mut Vec<Action>) {
+        let index = kind as usize;
+        self.load_list(index, kind, false);
         let list = &mut self.lists[index];
         let mut changed = false;
         ui.horizontal(|ui| {
@@ -601,7 +1021,7 @@ impl App {
 
         let list = &self.lists[index];
         let width = ui.available_width();
-        let (columns, height) = if kind == Kind::Live { (1, 60.0) } else { (((width / 170.0) as usize).max(2), 280.0) };
+        let (columns, height) = if kind == Kind::Live { (1, 88.0) } else { (((width / 170.0) as usize).max(2), 290.0) };
         ui.spacing_mut().item_spacing = Vec2::ZERO;
         let mut need_more = false;
         scroll.show_rows(ui, height, list.items.len().div_ceil(columns), |ui, rows| {
@@ -611,8 +1031,7 @@ impl App {
                     let cell = vec2(ui.available_width() / columns as f32, height);
                     for item in list.items.iter().skip(row * columns).take(columns) {
                         if kind == Kind::Live {
-                            let on_now = item.tvg_id.as_ref().and_then(|id| self.on_now.get(&id.to_ascii_lowercase()));
-                            self.channel_row(ui, cell, item, on_now, actions);
+                            self.channel_row(ui, cell, item, actions);
                         } else {
                             self.poster(ui, cell, item, actions);
                         }
@@ -650,19 +1069,28 @@ impl App {
         });
     }
 
-    fn channel_row(&self, ui: &mut Ui, size: Vec2, item: &Item, on_now: Option<&String>, actions: &mut Vec<Action>) {
+    fn channel_row(&self, ui: &mut Ui, size: Vec2, item: &Item, actions: &mut Vec<Action>) {
         let (rect, response) = clickable(ui, size, &item.name);
-        let logo = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(56.0, 44.0));
-        if !picture(ui, logo, item.logo.as_deref(), false) {
-            ui.painter().text(logo.center(), egui::Align2::CENTER_CENTER, icons::TV, FontId::new(20.0, FontFamily::Name("icons".into())), RAISED);
+        let card = rect.shrink2(vec2(0.0, 4.0));
+        panel(ui, card, 12.0, if response.hovered() { RAISED } else { SURFACE });
+        if self.docked && self.player.as_ref().is_some_and(|p| p.key() == item.key) {
+            ui.painter().rect_stroke(card, 12.0, egui::Stroke::new(1.5, TEXT), egui::StrokeKind::Inside);
         }
-        let text = Rect::from_min_max(pos2(logo.right() + 12.0, rect.top()), pos2(rect.right() - 52.0, rect.bottom()));
-        let y = if on_now.is_some() { 9.0 } else { 19.0 };
-        line(ui, text.translate(vec2(0.0, y)), &item.name, 16.0, TEXT);
-        if let Some(title) = on_now {
-            line(ui, text.translate(vec2(0.0, 32.0)), title, 13.0, MUTED);
+        focus_ring(ui, &response);
+        let logo = Rect::from_min_size(card.min + vec2(12.0, 12.0), Vec2::splat(56.0));
+        if !picture(ui, logo, item.logo.as_deref(), None) {
+            ui.painter().rect_filled(logo, 10.0, RAISED);
+            ui.painter().text(logo.center(), egui::Align2::CENTER_CENTER, icons::TV, glyph_font(20.0), DIM);
         }
-        self.star(ui, Rect::from_min_size(pos2(rect.right() - 50.0, rect.top() + 8.0), Vec2::splat(44.0)), &item.key, actions);
+        let text = Rect::from_min_max(pos2(logo.right() + 14.0, card.top()), pos2(card.right() - 54.0, card.bottom()));
+        if let Some(p) = self.now_on(item) {
+            line(ui, text.translate(vec2(0.0, 9.0)), &item.name, 16.0, TEXT);
+            line(ui, text.translate(vec2(0.0, 33.0)), &format!("{}  {}", time_of(p.start), p.title), 13.0, MUTED);
+            bar(ui, Rect::from_min_size(pos2(text.left(), card.bottom() - 19.0), vec2(text.width(), 4.0)), p.part(now()));
+        } else {
+            line(ui, text.translate(vec2(0.0, 28.0)), &item.name, 16.0, TEXT);
+        }
+        self.star(ui, Rect::from_center_size(pos2(card.right() - 30.0, card.center().y), Vec2::splat(44.0)), &item.key, actions);
         if response.clicked() {
             actions.push(Action::Open(item.clone()));
         }
@@ -670,19 +1098,24 @@ impl App {
 
     fn poster(&self, ui: &mut Ui, size: Vec2, item: &Item, actions: &mut Vec<Action>) {
         let (rect, response) = clickable(ui, size, &item.name);
-        let image = Rect::from_min_max(rect.min + Vec2::splat(6.0), pos2(rect.right() - 6.0, rect.bottom() - 48.0));
-        ui.painter().rect_filled(image, 6.0, SURFACE);
-        if !picture(ui, image, item.logo.as_deref(), true) {
-            ui.painter().text(image.center(), egui::Align2::CENTER_CENTER, icons::FILM, FontId::new(28.0, FontFamily::Name("icons".into())), RAISED);
+        let image = Rect::from_min_max(rect.min + Vec2::splat(6.0), pos2(rect.right() - 6.0, rect.bottom() - 50.0));
+        // Grows a little under the pointer.
+        let image = image.expand(4.0 * ui.ctx().animate_bool(response.id, response.hovered()));
+        ui.painter().rect_filled(image, 12.0, SURFACE);
+        if !picture(ui, image, item.logo.as_deref(), Some(12.0)) {
+            ui.painter().text(image.center(), egui::Align2::CENTER_CENTER, icons::FILM, glyph_font(28.0), RAISED);
         }
-        let text = Rect::from_min_max(pos2(image.left() + 2.0, image.bottom() + 5.0), pos2(image.right(), rect.bottom()));
-        let mut job = egui::text::LayoutJob::simple(item.name.clone(), FontId::proportional(14.0), TEXT, text.width());
-        job.wrap.max_rows = 2;
-        let galley = ui.painter().layout_job(job);
+        if response.hovered() || response.has_focus() {
+            ui.painter().rect_stroke(image, 12.0, egui::Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
+        }
+        let text = Rect::from_min_max(pos2(rect.left() + 8.0, rect.bottom() - 42.0), pos2(rect.right() - 8.0, rect.bottom()));
+        let galley = ui.painter().layout_job(text_job(&item.name, FontId::proportional(14.0), TEXT, text.width(), 2));
         ui.painter().galley(text.min, galley, TEXT);
-        let star = Rect::from_min_size(pos2(image.right() - 40.0, image.top()), Vec2::splat(40.0));
-        ui.painter().rect_filled(star, 6.0, Color32::from_black_alpha(110));
-        self.star(ui, star, &item.key, actions);
+        if response.hovered() || self.favorites.contains(&item.key) || cfg!(target_os = "android") {
+            let star = Rect::from_min_size(pos2(image.right() - 46.0, image.top() + 2.0), Vec2::splat(44.0));
+            ui.painter().circle_filled(star.center(), 18.0, Color32::from_black_alpha(150));
+            self.star(ui, star, &item.key, actions);
+        }
         if response.clicked() {
             actions.push(Action::Open(item.clone()));
         }
@@ -690,7 +1123,7 @@ impl App {
 
     fn star(&self, ui: &mut Ui, rect: Rect, key: &str, actions: &mut Vec<Action>) {
         let on = self.favorites.contains(key);
-        let (color, label) = if on { (ACCENT, "Verwijderen uit favorieten") } else { (DIM, "Toevoegen aan favorieten") };
+        let (color, label) = if on { (GOLD, "Verwijderen uit favorieten") } else { (DIM, "Toevoegen aan favorieten") };
         let clicked = ui
             .scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt(key), |ui| icon_button_colored(ui, icons::STAR, label, color).clicked())
             .inner;
@@ -699,154 +1132,267 @@ impl App {
         }
     }
 
-    fn detail_screen(&self, ui: &mut Ui, detail: &Detail, actions: &mut Vec<Action>) {
-        let item = &detail.item;
-        let play = |item: &Item, parent, from_start| Action::Play { item: item.clone(), parent, from_start };
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                let (rect, _) = ui.allocate_exact_size(vec2(140.0, 210.0), Sense::hover());
-                ui.painter().rect_filled(rect, 6.0, SURFACE);
-                if !picture(ui, rect, item.logo.as_deref(), true) {
-                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, icons::FILM, FontId::new(28.0, FontFamily::Name("icons".into())), RAISED);
-                }
-                ui.add_space(8.0);
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(&item.name).text_style(TextStyle::Heading));
-                    ui.label(RichText::new(&item.group).color(MUTED));
-                    ui.add_space(8.0);
+    fn detail_screen(&self, ui: &mut Ui, detail: &Detail, actions: &mut Vec<Action>) -> Option<usize> {
+        let (item, area) = (&detail.item, ui.max_rect());
+        let (wide, margin) = (area.width() > 700.0, side_margin(area.width()));
+        let mut season = None;
+        // On a large screen the picture stays put behind the whole page and darkens while you scroll.
+        if wide {
+            backdrop(ui, area, detail);
+        }
+        let shade = ui.painter().add(egui::Shape::Noop);
+        let scrolled = egui::ScrollArea::vertical().id_salt(&item.key).auto_shrink(false).show(ui, |ui| {
+            let height = if wide { (area.height() * if item.url.is_empty() { 0.54 } else { 0.66 }).clamp(360.0, 620.0) } else { (area.width() * 1.05).min(area.height() * 0.6) };
+            let (rect, _) = ui.allocate_exact_size(vec2(area.width(), height), Sense::hover());
+            if !wide {
+                backdrop(ui, rect, detail);
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect.shrink2(vec2(margin, 12.0))).layout(Layout::bottom_up(Align::Min)), |ui| {
+                facts(ui, detail);
+                title(ui, &item.name, if wide { 48.0 } else { 32.0 }, ui.available_width() * if wide { 0.6 } else { 1.0 });
+            });
+            ui.add_space(6.0);
+            let inner = egui::Margin::symmetric(margin as i8, 0);
+            egui::Frame::new().inner_margin(inner).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let play = |item: &Item, parent, from_start| Action::Play { item: item.clone(), parent, from_start };
                     if !item.url.is_empty() {
-                        if detail.resume > 0 && primary_button(ui, &format!("Verder kijken vanaf {}", clock(detail.resume))).clicked() {
+                        let label = if detail.resume > 0 { format!("Verder vanaf {}", clock(detail.resume)) } else { "Afspelen".into() };
+                        if play_button(ui, &label).clicked() {
                             actions.push(play(item, None, false));
                         }
-                        let label = if detail.resume > 0 { "Vanaf het begin" } else { "Afspelen" };
-                        let button = if detail.resume > 0 { ui.add(egui::Button::new(label).min_size(vec2(0.0, 40.0))) } else { primary_button(ui, label) };
-                        if button.clicked() {
+                        if detail.resume > 0 && soft_button(ui, "Vanaf het begin").clicked() {
                             actions.push(play(item, None, true));
                         }
+                    } else if let Some(first) = detail.info.episodes.first()
+                        && play_button(ui, "Eerste aflevering").clicked()
+                    {
+                        actions.push(play(first, Some(item.clone()), false));
                     }
-                    let rect = ui.allocate_space(Vec2::splat(44.0)).1;
-                    self.star(ui, rect, &item.key, actions);
+                    let (_, rect) = ui.allocate_space(Vec2::splat(46.0));
+                    ui.painter().add(glass::shape(rect.shrink(1.0), 22.0, glass_tint(), 1.0));
+                    self.star(ui, rect.shrink(1.0), &item.key, actions);
+                });
+                ui.add_space(10.0);
+                if let Some(text) = detail.info.description.as_ref().or(item.description.as_ref()) {
+                    ui.scope(|ui| {
+                        ui.set_max_width(ui.available_width().min(area.width() - 2.0 * margin).min(720.0));
+                        ui.label(RichText::new(text).size(16.0).color(Color32::from_white_alpha(215)));
+                    });
+                }
+                if detail.busy {
+                    ui.spinner();
+                }
+                if let Some(error) = &detail.error {
+                    ui.colored_label(ERROR, error);
+                }
+                ui.add_space(14.0);
+            });
+            let mut seasons: Vec<&str> = detail.info.episodes.iter().map(|e| e.group.as_str()).collect();
+            seasons.dedup();
+            if seasons.is_empty() {
+                return;
+            }
+            egui::ScrollArea::horizontal().id_salt("seasons").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add_space(margin);
+                    for (i, name) in seasons.iter().enumerate() {
+                        let mut current = detail.season;
+                        if choice(ui, &mut current, i, name) {
+                            season = Some(i);
+                        }
+                    }
                 });
             });
-            ui.add_space(12.0);
-            if let Some(text) = &item.description {
-                ui.scope(|ui| {
-                    ui.set_max_width(720.0);
-                    ui.label(text);
-                });
-            }
-            if detail.busy {
-                ui.spinner();
-            }
-            if let Some(error) = &detail.error {
-                ui.colored_label(ERROR, error);
-            }
             ui.add_space(8.0);
-            for episode in &detail.episodes {
-                let (rect, response) = clickable(ui, vec2(ui.available_width(), 56.0), &episode.name);
-                let text = rect.shrink2(vec2(12.0, 0.0));
-                line(ui, text.translate(vec2(0.0, 8.0)), &episode.name, 16.0, TEXT);
-                line(ui, text.translate(vec2(0.0, 31.0)), &episode.group, 13.0, MUTED);
-                if response.clicked() {
-                    actions.push(play(episode, Some(item.clone()), false));
-                }
-            }
+            let name = seasons[detail.season.min(seasons.len() - 1)];
+            egui::ScrollArea::horizontal().id_salt(("episodes", name)).auto_shrink([false, true]).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
+                    ui.add_space(margin - 6.0);
+                    for episode in detail.info.episodes.iter().filter(|e| e.group == name) {
+                        if episode_card(ui, episode).clicked() {
+                            actions.push(Action::Play { item: episode.clone(), parent: Some(item.clone()), from_start: false });
+                        }
+                    }
+                    ui.add_space(margin);
+                });
+            });
+            ui.add_space(30.0);
         });
+        if wide {
+            let alpha = (scrolled.state.clamped_offset().y * 0.8).min(190.0) as u8;
+            ui.painter().set(shade, egui::epaint::RectShape::filled(area, 0.0, Color32::from_black_alpha(alpha)));
+        }
+        season
     }
 
+    /// A timeline: channels on the left, the day from left to right.
     fn guide_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        const HOUR: f32 = 260.0;
+        const HEIGHT: f32 = 66.0;
+        const HEADER: f32 = 32.0;
         if self.guide.loaded != self.version {
-            let selected = self.guide.channels.get(self.guide.selected).map(|c| c.key.clone());
             let result = self.playlist.as_ref().map_or(Ok(vec![]), |p| self.db.with_guide(p.id));
-            let channels = self.check(result);
-            let selected = channels.iter().position(|c| Some(&c.key) == selected.as_ref()).unwrap_or(0);
-            self.guide = GuideState { channels, selected, day: self.guide.day, loaded: self.version, ..Default::default() };
+            self.guide = GuideState { channels: self.check(result), day: self.guide.day, loaded: self.version, ..Default::default() };
+            if let Some((channel, program)) = self.guide.channels.iter().find_map(|c| Some((c.clone(), self.now_on(c)?.clone()))) {
+                self.guide.selected = Some((channel, program));
+            }
         }
-        let Some(channel) = self.guide.channels.get(self.guide.selected).cloned() else {
+        if self.guide.channels.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(48.0);
                 ui.label(RichText::new("Geen programmagids. Voeg een afspeellijst met een gids toe, of vernieuw de lijst bij Beheer.").color(MUTED));
             });
             return;
-        };
+        }
+        let wide = ui.available_width() > 700.0;
         let day = Local::now().date_naive() + chrono::Duration::days(self.guide.day);
-        let wanted = Some((channel.key.clone(), day));
-        if self.guide.shown != wanted {
-            let id = channel.tvg_id.as_deref().unwrap_or_default();
-            let playlist = self.playlist.as_ref().map_or(0, |p| p.id);
-            let result = self.db.programs(playlist, id, midnight(day), midnight(day + Days::new(1)));
-            self.guide.programs = self.check(result);
-            self.guide.shown = wanted;
+        let new_day = self.guide.shown != Some(day);
+        if new_day {
+            self.guide.programs.clear();
+            self.guide.shown = Some(day);
+        }
+
+        if let Some((channel, p)) = &self.guide.selected.clone() {
+            let height = if self.docked { 190.0 } else if wide { 150.0 } else { 128.0 };
+            let (mut rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+            if self.docked {
+                let screen = Rect::from_min_size(rect.min, vec2(height * 16.0 / 9.0, height));
+                self.docked_picture(ui, screen, actions);
+                rect.min.x = screen.right() + 12.0;
+            }
+            panel(ui, rect, 14.0, SURFACE);
+            let mut text = rect.shrink(16.0);
+            if wide {
+                let logo = Rect::from_min_size(text.min, vec2(150.0, text.height()));
+                if picture(ui, logo, channel.logo.as_deref(), None) {
+                    text.min.x = logo.right() + 20.0;
+                }
+            }
+            ui.scope_builder(egui::UiBuilder::new().max_rect(text.with_max_x(text.right() - 130.0)), |ui| {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                ui.add(egui::Label::new(RichText::new(&channel.name).size(14.0).color(ACCENT)).truncate());
+                ui.add(egui::Label::new(RichText::new(&p.title).size(20.0).family(semibold())).truncate());
+                program_bar(ui, p);
+                let width = ui.available_width();
+                paragraph(ui, &p.description, 14.0, MUTED, width, if self.docked { 4 } else if wide { 2 } else { 1 });
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(text).layout(Layout::top_down(Align::Max)), |ui| {
+                if play_button(ui, "Kijk live").clicked() {
+                    actions.push(Action::Open(channel.clone()));
+                }
+            });
+            ui.advance_cursor_after_rect(rect);
+            ui.add_space(6.0);
         }
 
         let guide = &mut self.guide;
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(guide.day > -1, |ui| {
-                if icon_button(ui, icons::LEFT, "Vorige dag").clicked() {
-                    guide.day -= 1;
+            for (offset, label) in [(-1, "Gisteren".into()), (0, "Vandaag".into()), (1, "Morgen".into())].into_iter().chain((2..=3).map(|n| {
+                let day = Local::now().date_naive() + chrono::Duration::days(n);
+                (n, format!("{} {}", WEEKDAYS[day.weekday().num_days_from_monday() as usize], day.day()))
+            })) {
+                if wide || offset < 2 {
+                    choice(ui, &mut guide.day, offset, &label);
                 }
-            });
-            let text = match guide.day {
-                -1 => "Gisteren".into(),
-                0 => "Vandaag".into(),
-                1 => "Morgen".into(),
-                _ => format!("{} {} {}", WEEKDAYS[day.weekday().num_days_from_monday() as usize], day.day(), MONTHS[day.month0() as usize]),
-            };
-            ui.add_sized([130.0, 40.0], egui::Label::new(RichText::new(text).size(18.0)));
-            ui.add_enabled_ui(guide.day < 3, |ui| {
-                if icon_button(ui, icons::RIGHT, "Volgende dag").clicked() {
-                    guide.day += 1;
-                }
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary_button(ui, "Kijk live").clicked() {
-                    actions.push(Action::Open(channel.clone()));
-                }
-            });
+            }
         });
-        let area = ui.available_rect_before_wrap();
-        let split = area.left() + (area.width() * 0.38).min(300.0);
-        let (left, right) = area.split_left_right_at_x(split);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
-            ui.spacing_mut().item_spacing = Vec2::ZERO;
-            egui::ScrollArea::vertical().id_salt("channels").auto_shrink(false).show_rows(ui, 52.0, guide.channels.len(), |ui, rows| {
-                for i in rows {
-                    let name = &guide.channels[i].name;
-                    let (rect, response) = clickable(ui, vec2(ui.available_width(), 52.0), name);
-                    if i == guide.selected {
-                        ui.painter().rect_filled(rect, 6.0, RAISED);
+
+        let side = if wide { 200.0 } else { 104.0 };
+        let (from, to) = (midnight(day), midnight(day + Days::new(1)));
+        let x_of = |t: i64| side + (t.clamp(from, to) - from) as f32 / 3600.0 * HOUR;
+        let size = vec2(x_of(to), HEADER + guide.channels.len() as f32 * HEIGHT);
+        let mut scroll = egui::ScrollArea::both().id_salt("guide").auto_shrink(false);
+        if new_day {
+            let start = if guide.day == 0 { now() - 1800 } else { from + 18 * 3600 };
+            scroll = scroll.scroll_offset(vec2(x_of(start) - side, 0.0));
+        }
+        let (db, playlist) = (&self.db, self.playlist.as_ref().map_or(0, |p| p.id));
+        let mut failed = None;
+        scroll.show_viewport(ui, |ui, view| {
+            ui.set_min_size(size);
+            let origin = ui.min_rect().min;
+            let clip = ui.clip_rect();
+            let first = ((view.top() / HEIGHT) as usize).min(guide.channels.len());
+            let last = (((view.bottom() - HEADER) / HEIGHT).ceil().max(0.0) as usize).min(guide.channels.len());
+            let grid = clip.with_min_x(clip.left() + side).with_min_y(clip.top() + HEADER);
+            ui.scope(|ui| {
+                ui.set_clip_rect(grid);
+                for (i, channel) in guide.channels.iter().enumerate().take(last).skip(first) {
+                    let id = channel.tvg_id.clone().unwrap_or_default();
+                    let programs = guide.programs.entry(id.clone()).or_insert_with(|| {
+                        db.programs(playlist, &id, from, to).unwrap_or_else(|error| {
+                            failed = Some(error);
+                            vec![]
+                        })
+                    });
+                    let top = origin.y + HEADER + i as f32 * HEIGHT;
+                    for p in programs.iter() {
+                        let rect = Rect::from_min_max(pos2(origin.x + x_of(p.start), top), pos2(origin.x + x_of(p.end), top + HEIGHT)).shrink(2.0);
+                        if !rect.intersects(grid) || rect.width() < 2.0 {
+                            continue;
+                        }
+                        let response = ui.interact(rect, ui.scope_id().with((i, p.start)), Sense::click());
+                        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}, {}", time_of(p.start), p.title, channel.name)));
+                        let is_now = p.start <= now() && now() < p.end;
+                        panel(ui, rect, 8.0, if response.hovered() { RAISED } else { SURFACE });
+                        if is_now {
+                            let done = rect.with_max_x(rect.left() + rect.width() * p.part(now()));
+                            ui.painter().rect_filled(done, 8.0, ACCENT.gamma_multiply(0.36));
+                        }
+                        let selected = guide.selected.as_ref().is_some_and(|(c, s)| c.key == channel.key && s.start == p.start);
+                        if selected || response.has_focus() {
+                            ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.5, TEXT), egui::StrokeKind::Inside);
+                        }
+                        // The title stays readable when its start is out of view.
+                        let text = Rect::from_min_max(pos2(rect.left().max(grid.left()) + 10.0, rect.top()), pos2(rect.right() - 6.0, rect.bottom()));
+                        if text.width() > 24.0 {
+                            line(ui, text.translate(vec2(0.0, 9.0)), &time_of(p.start), 12.0, if is_now { TEXT } else { DIM });
+                            line(ui, text.translate(vec2(0.0, 28.0)), &p.title, 15.0, TEXT);
+                        }
+                        if response.clicked() {
+                            guide.selected = Some((channel.clone(), p.clone()));
+                        }
                     }
-                    line(ui, rect.shrink2(vec2(10.0, 0.0)).translate(vec2(0.0, 15.0)), name, 15.0, TEXT);
+                }
+                if guide.day == 0 {
+                    let x = origin.x + x_of(now());
+                    ui.painter().vline(x, grid.y_range(), egui::Stroke::new(2.0, ACCENT));
+                }
+            });
+            let today = ["Gisteren", "Vandaag", "Morgen"].get((guide.day + 1) as usize).copied().unwrap_or(WEEKDAYS[day.weekday().num_days_from_monday() as usize]);
+            ui.painter().text(pos2(clip.left() + 12.0, clip.top() + HEADER / 2.0), egui::Align2::LEFT_CENTER, today, FontId::new(13.0, semibold()), ACCENT);
+            // Hours and channels stay in place while the rest scrolls.
+            let hours = ui.painter().with_clip_rect(clip.with_min_x(clip.left() + side).with_max_y(clip.top() + HEADER));
+            for half in 0..=(to - from) / 1800 {
+                let t = from + half * 1800;
+                let color = if half % 2 == 0 { TEXT } else { DIM };
+                hours.text(pos2(origin.x + x_of(t) + 4.0, clip.top() + HEADER / 2.0), egui::Align2::LEFT_CENTER, time_of(t), FontId::proportional(13.0), color);
+            }
+            ui.scope(|ui| {
+                ui.set_clip_rect(clip.with_min_y(clip.top() + HEADER).with_max_x(clip.left() + side));
+                for (i, channel) in guide.channels.iter().enumerate().take(last).skip(first) {
+                    let rect = Rect::from_min_size(pos2(clip.left(), origin.y + HEADER + i as f32 * HEIGHT), vec2(side, HEIGHT)).shrink(2.0);
+                    let response = ui.interact(rect, ui.scope_id().with(("channel", i)), Sense::click());
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Kijk {}", channel.name)));
+                    ui.painter().rect_filled(rect, 8.0, if response.hovered() { RAISED } else { SURFACE });
+                    focus_ring(ui, &response);
+                    let logo = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(52.0, rect.height() - 16.0));
+                    let has_logo = picture(ui, logo, channel.logo.as_deref(), None);
+                    if wide || !has_logo {
+                        let left = if has_logo { logo.right() + 10.0 } else { rect.left() + 12.0 };
+                        line(ui, Rect::from_min_max(pos2(left, rect.center().y - 10.0), rect.max - vec2(8.0, 0.0)), &channel.name, 14.0, TEXT);
+                    }
                     if response.clicked() {
-                        guide.selected = i;
+                        actions.push(Action::Open(channel.clone()));
                     }
                 }
             });
         });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(right.with_min_x(right.left() + 12.0)), |ui| {
-            // A new salt per channel and day starts at the top again.
-            egui::ScrollArea::vertical().id_salt((&channel.key, day)).auto_shrink(false).show(ui, |ui| {
-                if guide.programs.is_empty() {
-                    ui.label(RichText::new("Geen programma's voor deze dag.").color(MUTED));
-                }
-                let now = now();
-                for p in &guide.programs {
-                    let is_now = p.start <= now && now < p.end;
-                    let time = |t| Local.timestamp_opt(t, 0).single().map_or(String::new(), |t| t.format("%H:%M").to_string());
-                    let label = format!("{} – {}{}", time(p.start), time(p.end), if is_now { ", nu" } else { "" });
-                    ui.label(RichText::new(label).size(13.0).color(if is_now { ACCENT } else { MUTED }));
-                    let title = ui.label(RichText::new(&p.title).size(16.0).color(if is_now { ACCENT } else { TEXT }));
-                    if is_now && guide.day == 0 && ui.memory(|m| m.data.get_temp::<bool>(title.id.with(&channel.key)).is_none()) {
-                        ui.memory_mut(|m| m.data.insert_temp(title.id.with(&channel.key), true));
-                        title.scroll_to_me(Some(Align::Center));
-                    }
-                    if !p.description.is_empty() {
-                        ui.label(RichText::new(&p.description).size(13.0).color(MUTED));
-                    }
-                    ui.add_space(12.0);
-                }
-            });
-        });
+        if let Some(error) = failed {
+            self.check::<()>(Err(error));
+        }
     }
 
     fn manage_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -931,7 +1477,7 @@ impl App {
     /// Shown above every list while an update is waiting.
     fn update_bar(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         let UpdateState::Available(update) = &self.update else { return };
-        egui::Frame::new().fill(SURFACE).corner_radius(6.0).inner_margin(egui::Margin::symmetric(12, 6)).show(ui, |ui| {
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::right_to_left(Align::Center), |ui| {
                 if primary_button(ui, "Bijwerken").clicked() {
                     actions.push(Action::Update(update.clone()));
@@ -1055,11 +1601,21 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.handle_messages();
         let ctx = ui.ctx().clone();
-        if let Some(player) = &mut self.player {
+        self.refresh_on_now();
+        if self.docked && !is_wide(&ctx) {
+            self.docked = false;
+        }
+        if let Some(player) = self.player.as_mut().filter(|_| !self.docked) {
             let Some(vlc) = &self.vlc else { return };
-            for outcome in player.ui(ui, vlc) {
+            let on_now = player.item().tvg_id.as_ref().and_then(|id| self.on_now.get(&id.to_ascii_lowercase()));
+            for outcome in player.ui(ui, vlc, on_now) {
                 match outcome {
                     Outcome::Save(position, length) => self.save_progress(position, length),
+                    // A channel goes on playing next to the list.
+                    Outcome::Close if matches!(self.tab, Tab::List(Kind::Live) | Tab::Guide) && self.detail.is_none() && is_wide(&ctx) => {
+                        player::leave_fullscreen(&ctx);
+                        self.docked = true;
+                    }
                     Outcome::Close => {
                         self.close_player();
                         break;
@@ -1075,43 +1631,55 @@ impl eframe::App for App {
         }
 
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND).inner_margin(platform::insets(&ctx))).show(ui, |ui| {
-            let wide = ui.available_width() > 700.0;
-            let frame = egui::Frame::new().fill(SURFACE);
-            if wide {
-                egui::Panel::left("nav").frame(frame).resizable(false).exact_size(76.0).show_separator_line(false).show(ui, |ui| {
-                    ui.vertical(|ui| self.navigation(ui, true));
-                });
-            } else {
-                egui::Panel::bottom("nav").frame(frame).resizable(false).exact_size(60.0).show_separator_line(false).show(ui, |ui| {
-                    ui.horizontal(|ui| self.navigation(ui, false));
-                });
-            }
-            let margin = if wide { 20 } else { 12 };
-            egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin { bottom: 0, ..egui::Margin::same(margin) })).show(ui, |ui| {
-                let mut actions = vec![];
-                if (self.add.is_some() || self.detail.is_some()) && icon_button(ui, icons::BACK, "Terug").clicked() {
-                    self.go_back();
-                    return;
-                }
+            let area = ui.max_rect();
+            let wide = area.width() > 700.0;
+            let (bar_height, margin) = if wide { (78.0, side_margin(area.width())) } else { (56.0, 14.0) };
+            let mut actions = vec![];
+            // These two draw their picture behind the navigation.
+            let full = self.add.is_none() && (self.detail.is_some() || self.tab == Tab::Home);
+            let content = if full { area } else { Rect::from_min_max(area.min + vec2(margin, bar_height), area.max - vec2(margin, 0.0)) };
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("content"), |ui| {
                 if self.add.is_some() {
                     self.add_screen(ui, &mut actions);
-                } else if let Some(detail) = &self.detail {
-                    self.detail_screen(ui, detail, &mut actions);
-                } else {
-                    if !self.update_hidden && self.tab != Tab::Manage {
-                        self.update_bar(ui, &mut actions);
+                } else if let Some(mut detail) = self.detail.take() {
+                    if let Some(season) = self.detail_screen(ui, &detail, &mut actions) {
+                        detail.season = season;
                     }
+                    self.detail = Some(detail);
+                } else {
                     match self.tab {
+                        Tab::Home => self.home_screen(ui, bar_height, &mut actions),
+                        Tab::List(Kind::Live) if wide => self.live_screen(ui, &mut actions),
                         Tab::List(kind) => self.list_screen(ui, kind, &mut actions),
                         Tab::Guide => self.guide_screen(ui, &mut actions),
+                        Tab::Search => self.search_screen(ui, &mut actions),
                         Tab::Manage => self.manage_screen(ui, &mut actions),
                     }
                 }
-                for action in actions {
-                    self.act(action);
-                    ui.ctx().request_repaint();
-                }
             });
+            let bar = area.with_max_y(area.top() + bar_height);
+            if full && !wide && self.detail.is_none() && self.add.is_none() {
+                ui.painter().add(glass::shape(bar, 0.0, glass_tint(), 1.0));
+            } else if full {
+                let (dark, clear) = (Color32::from_black_alpha(110), Color32::TRANSPARENT);
+                fade(ui.painter(), bar.with_max_y(bar.bottom() + 16.0), [dark, dark, clear, clear]);
+            }
+            let inner = egui::UiBuilder::new().max_rect(bar.shrink2(vec2(margin, 0.0))).id_salt("navigation").layout(Layout::left_to_right(Align::Center));
+            ui.scope_builder(inner, |ui| self.navigation(ui, wide));
+            if !self.update_hidden && self.add.is_none() && self.detail.is_none() && self.tab != Tab::Manage {
+                let size = vec2((area.width() - 24.0).min(520.0), 56.0);
+                let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 44.0), size);
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt("update"), |ui| {
+                    if matches!(self.update, UpdateState::Available(_)) {
+                        ui.painter().add(glass::shape(rect, 16.0, glass_tint(), 1.0));
+                    }
+                    self.update_bar(ui, &mut actions);
+                });
+            }
+            for action in actions {
+                self.act(action);
+                ui.ctx().request_repaint();
+            }
         });
         self.dialogs(&ctx);
         // Keeps "now on" and the guide current.
@@ -1170,7 +1738,7 @@ fn focus_ring(ui: &Ui, response: &egui::Response) {
     }
 }
 
-fn line(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
+pub fn line(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
     let galley = ui.painter().layout_job(job);
@@ -1178,35 +1746,197 @@ fn line(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
 }
 
 /// Draws a picture from the internet; false while there is none (yet).
-fn picture(ui: &Ui, rect: Rect, url: Option<&str>, fill: bool) -> bool {
-    let Some(url) = url else { return false };
+/// With a radius it fills `rect` and loses its edges, without one it is shown whole.
+fn picture(ui: &Ui, rect: Rect, url: Option<&str>, radius: Option<f32>) -> bool {
+    let Some(url) = url.filter(|_| ui.is_rect_visible(rect)) else { return false };
     let loaded = ui.ctx().try_load_texture(url, egui::TextureOptions::LINEAR, egui::SizeHint::default());
     let Ok(egui::load::TexturePoll::Ready { texture }) = loaded else { return false };
     let scale = rect.size() / texture.size;
-    let full = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-    let (area, uv) = if fill {
+    let (area, uv) = if radius.is_some() {
         let shown = scale / scale.max_elem();
-        (rect, Rect::from_center_size(full.center(), shown))
+        // Faces are usually in the upper part of a poster.
+        (rect, Rect::from_min_size(pos2((1.0 - shown.x) * 0.5, (1.0 - shown.y) * 0.25), shown))
     } else {
-        (Rect::from_center_size(rect.center(), texture.size * scale.min_elem()), full)
+        (Rect::from_center_size(rect.center(), texture.size * scale.min_elem()), FULL)
     };
-    ui.painter().add(egui::epaint::RectShape::filled(area, if fill { 6.0 } else { 0.0 }, Color32::WHITE).with_texture(texture.id, uv));
+    ui.painter().add(egui::epaint::RectShape::filled(area, radius.unwrap_or(0.0), Color32::WHITE).with_texture(texture.id, uv));
     true
 }
 
-fn dialog_frame() -> egui::Frame {
-    egui::Frame::new().fill(SURFACE).corner_radius(10.0).inner_margin(20.0)
+/// A rectangle that runs between the colors of its corners: top left, top right, bottom left, bottom right.
+pub fn fade(painter: &egui::Painter, rect: Rect, colors: [Color32; 4]) {
+    let mut mesh = egui::Mesh::default();
+    for (corner, color) in [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()].into_iter().zip(colors) {
+        mesh.colored_vertex(corner, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(1, 2, 3);
+    painter.add(mesh);
 }
 
-fn primary_button(ui: &mut Ui, label: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(label).color(ON_ACCENT)).fill(ACCENT).min_size(vec2(0.0, 40.0)))
+/// The large picture behind a title. A poster is too narrow for that, so it goes to the right.
+fn backdrop(ui: &Ui, rect: Rect, detail: &Detail) {
+    let (dark, half, clear) = (Color32::BLACK, Color32::from_black_alpha(170), Color32::TRANSPARENT);
+    let wide = rect.width() > 700.0;
+    if !picture(ui, rect, detail.info.backdrop.as_deref(), Some(0.0)) {
+        let poster = if wide { rect.with_min_x(rect.right() - rect.height() * 0.95) } else { rect };
+        if picture(ui, poster, detail.item.logo.as_deref(), Some(0.0)) && wide {
+            fade(ui.painter(), poster.with_max_x(poster.center().x), [dark, clear, dark, clear]);
+        }
+    }
+    if wide {
+        fade(ui.painter(), rect.with_max_x(rect.left() + rect.width() * 0.6), [half, clear, half, clear]);
+    }
+    fade(ui.painter(), rect.with_min_y(rect.top() + rect.height() * 0.4), [clear, clear, dark, dark]);
+}
+
+pub fn text_job(text: &str, font: FontId, color: Color32, width: f32, rows: usize) -> egui::text::LayoutJob {
+    let mut job = egui::text::LayoutJob::simple(text.to_owned(), font, color, width);
+    job.wrap.max_rows = rows;
+    job
+}
+
+fn paragraph(ui: &mut Ui, text: &str, size: f32, color: Color32, width: f32, rows: usize) {
+    let galley = ui.painter().layout_job(text_job(text, FontId::proportional(size), color, width, rows));
+    ui.label(galley);
+}
+
+fn title(ui: &mut Ui, text: &str, size: f32, width: f32) {
+    let galley = ui.painter().layout_job(text_job(text, FontId::new(size, semibold()), Color32::WHITE, width, 2));
+    ui.label(galley);
+}
+
+fn facts(ui: &mut Ui, detail: &Detail) {
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |text: &str, family, color| {
+        let gap = if job.sections.is_empty() { 0.0 } else { 14.0 };
+        job.append(text, gap, egui::TextFormat::simple(FontId::new(14.0, family), color));
+    };
+    let group = (!detail.item.group.is_empty() && detail.info.facts.is_empty()).then_some(&detail.item.group);
+    for fact in group.into_iter().chain(&detail.info.facts) {
+        add(fact, FontFamily::Proportional, MUTED);
+    }
+    if let Some(rating) = &detail.info.rating {
+        add(icons::STAR, FontFamily::Name("icons".into()), GOLD);
+        add(rating, semibold(), GOLD);
+    }
+    if !job.sections.is_empty() {
+        job.wrap.max_width = ui.available_width();
+        ui.label(job);
+    }
+}
+
+fn episode_card(ui: &mut Ui, episode: &Item) -> egui::Response {
+    let (rect, response) = clickable(ui, vec2(262.0, 236.0), &episode.name);
+    let image = Rect::from_min_size(rect.min + Vec2::splat(6.0), vec2(250.0, 141.0));
+    ui.painter().rect_filled(image, 12.0, SURFACE);
+    picture(ui, image, episode.logo.as_deref(), Some(12.0));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_stroke(image, 12.0, egui::Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
+        ui.painter().circle_filled(image.center(), 24.0, Color32::from_black_alpha(160));
+        ui.painter().text(image.center() + vec2(2.0, 0.0), egui::Align2::CENTER_CENTER, icons::PLAY, glyph_font(18.0), Color32::WHITE);
+    }
+    let text = Rect::from_min_max(pos2(image.left() + 2.0, image.bottom() + 8.0), image.max + vec2(-2.0, 90.0));
+    line(ui, text, &episode.name, 15.0, TEXT);
+    let galley = ui.painter().layout_job(text_job(episode.description.as_deref().unwrap_or_default(), FontId::proportional(13.0), MUTED, text.width(), 2));
+    ui.painter().galley(text.min + vec2(0.0, 24.0), galley, MUTED);
+    response
+}
+
+fn bar(ui: &Ui, rect: Rect, part: f32) {
+    ui.painter().rect_filled(rect, rect.height() / 2.0, Color32::from_white_alpha(40));
+    ui.painter().rect_filled(rect.with_max_x(rect.left() + rect.width() * part), rect.height() / 2.0, ACCENT);
+}
+
+fn program_bar(ui: &mut Ui, p: &Program) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(format!("{} tot {}", time_of(p.start), time_of(p.end))).size(13.0).color(MUTED));
+        if p.start <= now() && now() < p.end {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(260.0), 4.0), Sense::hover());
+            bar(ui, rect, p.part(now()));
+        }
+    });
+}
+
+pub fn time_of(t: i64) -> String {
+    Local.timestamp_opt(t, 0).single().map_or(String::new(), |t| t.format("%H:%M").to_string())
+}
+
+fn is_wide(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() > 700.0
+}
+
+fn side_margin(width: f32) -> f32 {
+    if width > 700.0 { 40.0 } else { 16.0 }
+}
+
+pub fn semibold() -> FontFamily {
+    FontFamily::Name("semibold".into())
+}
+
+pub fn glyph_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("icons".into()))
+}
+
+/// How dark the glass is: enough for white letters over a bright picture.
+pub fn glass_tint() -> Color32 {
+    Color32::from_rgba_unmultiplied(18, 18, 20, 118)
+}
+
+fn panel(ui: &Ui, rect: Rect, radius: f32, fill: Color32) {
+    ui.painter().rect(rect, radius, fill, egui::Stroke::new(1.0, Color32::from_white_alpha(20)), egui::StrokeKind::Inside);
+}
+
+/// Adds a button without a background of its own, on glass.
+fn on_glass(ui: &mut Ui, button: egui::Button<'_>, radius: f32) -> egui::Response {
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let response = ui.add(button.fill(Color32::TRANSPARENT).corner_radius(radius));
+    let tint = if response.hovered() { Color32::from_rgba_unmultiplied(120, 120, 126, 110) } else { glass_tint() };
+    ui.painter().set(behind, glass::shape(response.rect, radius, tint, ui.opacity()));
+    response
+}
+
+fn section(ui: &mut Ui, text: &str) {
+    ui.horizontal(|ui| {
+        let (rect, _) = ui.allocate_exact_size(vec2(4.0, 18.0), Sense::hover());
+        ui.painter().rect_filled(rect, 2.0, ACCENT);
+        ui.add(egui::Label::new(RichText::new(text).size(15.0).family(semibold())).truncate());
+    });
+}
+
+fn dialog_frame() -> egui::Frame {
+    egui::Frame::new().fill(SURFACE).corner_radius(18.0).inner_margin(24.0)
+}
+
+pub fn primary_button(ui: &mut Ui, label: &str) -> egui::Response {
+    ui.add(egui::Button::new(RichText::new(label).family(semibold()).color(Color32::BLACK)).fill(TEXT).corner_radius(22.0).min_size(vec2(0.0, 44.0)))
+}
+
+fn play_button(ui: &mut Ui, label: &str) -> egui::Response {
+    let mut job = egui::text::LayoutJob::default();
+    job.append(icons::PLAY, 4.0, egui::TextFormat { valign: Align::Center, ..egui::TextFormat::simple(glyph_font(14.0), Color32::BLACK) });
+    job.append(label, 10.0, egui::TextFormat { valign: Align::Center, ..egui::TextFormat::simple(FontId::new(16.0, semibold()), Color32::BLACK) });
+    let response = ui.add(egui::Button::new(job).fill(TEXT).corner_radius(23.0).min_size(vec2(0.0, 46.0)));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
+}
+
+fn soft_button(ui: &mut Ui, label: &str) -> egui::Response {
+    on_glass(ui, egui::Button::new(RichText::new(label).size(16.0)).min_size(vec2(0.0, 46.0)), 23.0)
+}
+
+fn round_button(ui: &mut Ui, glyph: &str, label: &str) -> egui::Response {
+    let button = egui::Button::new(icon(glyph).size(17.0).color(TEXT)).min_size(Vec2::splat(40.0));
+    let response = on_glass(ui, button, 20.0).on_hover_text(label);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    response
 }
 
 /// One of a few options next to each other. Returns whether it was just chosen.
 fn choice<T: PartialEq>(ui: &mut Ui, current: &mut T, value: T, label: &str) -> bool {
     let selected = *current == value;
-    let (fill, color) = if selected { (ACCENT, ON_ACCENT) } else { (SURFACE, TEXT) };
-    let response = ui.add(egui::Button::new(RichText::new(label).color(color)).fill(fill).min_size(vec2(0.0, 36.0)));
+    let button = egui::Button::new(RichText::new(label).color(if selected { Color32::BLACK } else { TEXT })).min_size(vec2(0.0, 36.0));
+    let response = if selected { ui.add(button.fill(TEXT).corner_radius(18.0)) } else { on_glass(ui, button, 18.0) };
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
     let chosen = response.clicked() && !selected;
     if chosen {
@@ -1358,8 +2088,8 @@ fn apply_style(ctx: &egui::Context) {
         style.interaction.selectable_labels = false;
         let v = &mut style.visuals;
         v.panel_fill = BACKGROUND;
-        v.window_fill = SURFACE;
-        v.window_stroke = egui::Stroke::NONE;
+        v.window_fill = Color32::from_rgba_unmultiplied(28, 28, 31, 225);
+        v.window_stroke = egui::Stroke::new(1.0, Color32::from_white_alpha(30));
         v.text_edit_bg_color = Some(SURFACE);
         v.selection.bg_fill = RAISED;
         v.selection.stroke = egui::Stroke::new(2.0, ACCENT);
@@ -1372,7 +2102,7 @@ fn apply_style(ctx: &egui::Context) {
             state.weak_bg_fill = fill;
             state.bg_stroke = egui::Stroke::NONE;
             state.fg_stroke = egui::Stroke::new(1.0, TEXT);
-            state.corner_radius = 6.into();
+            state.corner_radius = 10.into();
         }
         w.inactive.bg_fill = RAISED;
         w.hovered.fg_stroke.color = Color32::WHITE;

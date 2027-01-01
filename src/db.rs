@@ -65,6 +65,13 @@ pub struct Program {
     pub description: String,
 }
 
+impl Program {
+    /// How much of it is over, from 0 to 1.
+    pub fn part(&self, at: i64) -> f32 {
+        ((at - self.start) as f32 / (self.end - self.start).max(1) as f32).clamp(0.0, 1.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum Filter {
     #[default]
@@ -307,13 +314,13 @@ impl Db {
     }
 
     /// Title of the current programme per channel id.
-    pub fn on_now(&self, playlist: i64, at: i64) -> Result<HashMap<String, String>> {
-        let rows: Vec<(String, String)> = self.list(
-            "SELECT tvg_id, title FROM program WHERE playlist=?1 AND start<=?2 AND end>?2",
+    pub fn on_now(&self, playlist: i64, at: i64) -> Result<HashMap<String, Program>> {
+        let rows = self.list(
+            "SELECT tvg_id, start, end, title, description FROM program WHERE playlist=?1 AND start<=?2 AND end>?2",
             params![playlist, at],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            read_program,
         )?;
-        Ok(rows.into_iter().collect())
+        Ok(rows.into_iter().map(|p| (p.tvg_id.clone(), p)).collect())
     }
 
     pub fn programs(&self, playlist: i64, tvg_id: &str, from: i64, to: i64) -> Result<Vec<Program>> {

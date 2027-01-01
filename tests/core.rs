@@ -144,7 +144,7 @@ fn imports_gzipped_guide() {
     pages.lock().unwrap().insert("/gids.xml.gz".into(), gzip.finish().unwrap());
 
     assert_eq!(import::import_guide(&mut db, &playlist).unwrap(), 2);
-    assert_eq!(db.on_now(playlist.id, now()).unwrap()["een.nl"], "Journaal & weer");
+    assert_eq!(db.on_now(playlist.id, now()).unwrap()["een.nl"].title, "Journaal & weer");
     let programs = db.programs(playlist.id, "een.NL", now() - 86_400, now() + 86_400).unwrap();
     assert_eq!(programs.iter().map(|p| (p.title.as_str(), p.description.as_str())).collect::<Vec<_>>(), [("Journaal & weer", "Uitleg"), ("Straks", "")]);
     assert_eq!(names(&db.with_guide(playlist.id).unwrap()), ["Café Eén, extra"]);
@@ -165,7 +165,7 @@ fn xtream_login_channels_and_episodes() {
     page("&action=get_series", r#"[{"series_id":9,"name":"Serie","plot":"Verhaal"}]"#);
     page(
         "&action=get_series_info&series_id=9",
-        r#"{"episodes":{"10":[{"id":"91","title":"Slot","season":10}],"2":[{"id":"90","title":"Begin","season":2,"container_extension":"mp4","info":[]}]}}"#,
+        r#"{"info":{"plot":"Lang verhaal","releaseDate":"2021-03-04","genre":"Drama","rating":"7.84","backdrop_path":["http://t/breed.jpg"]},"episodes":{"10":[{"id":"91","title":"Slot","season":10}],"2":[{"id":"90","title":"Begin","season":2,"container_extension":"mp4","info":[]}]}}"#,
     );
     let mut db = open("xtream");
     let mut playlist =
@@ -175,7 +175,10 @@ fn xtream_login_channels_and_episodes() {
     let channel = &db.find(&live(&playlist), 0, 10).unwrap()[0];
     assert_eq!((channel.group.as_str(), channel.url.as_str()), ("Sport", &*format!("{base}/live/jan/p%26w/7.m3u8")));
     let series = &db.find(&Query { kind: Kind::Series, ..live(&playlist) }, 0, 10).unwrap()[0];
-    let episodes = xtream::episodes(&playlist, series).unwrap();
+    let info = xtream::info(&playlist, series).unwrap();
+    assert_eq!((info.description.as_deref(), info.backdrop.as_deref()), (Some("Lang verhaal"), Some("http://t/breed.jpg")));
+    assert_eq!((info.facts.join(" "), info.rating.as_deref()), ("2021 Drama".into(), Some("7.8")));
+    let episodes = info.episodes;
     assert_eq!(names(&episodes), ["Begin", "Slot"]);
     assert_eq!((episodes[0].group.as_str(), episodes[0].url.as_str()), ("Seizoen 2", &*format!("{base}/series/jan/p%26w/90.mp4")));
 
