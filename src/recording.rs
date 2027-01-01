@@ -21,10 +21,10 @@ pub fn new_dir(root: &Path, channel: &str, programme: Option<&str>, at: chrono::
     Ok(dir)
 }
 
-/// Newest first. `busy` is still being made and stays out of it.
-pub fn list(root: &Path, busy: Option<&Path>) -> Vec<Recording> {
+/// Newest first. Those in `busy` are still being made and stay out of it.
+pub fn list(root: &Path, busy: &[&Path]) -> Vec<Recording> {
     let Ok(dirs) = std::fs::read_dir(root) else { return vec![] };
-    let mut found: Vec<_> = dirs.flatten().map(|d| d.path()).filter(|d| Some(d.as_path()) != busy).filter_map(read).collect();
+    let mut found: Vec<_> = dirs.flatten().map(|d| d.path()).filter(|d| !busy.contains(&d.as_path())).filter_map(read).collect();
     found.sort_by(|a, b| b.item.group.cmp(&a.item.group));
     found
 }
@@ -57,10 +57,10 @@ mod tests {
         new_dir(&root, "Empty", None, at(3)).unwrap();
         std::fs::create_dir(root.join("Holiday")).unwrap();
         std::fs::write(root.join("Holiday/film.mp4"), "video").unwrap();
-        let names = |busy| list(&root, busy).into_iter().map(|r| r.item.name).collect::<Vec<_>>();
-        assert_eq!(names(None), ["A - B", "NL NPO 1, LIVE NOS Journaal"]);
-        assert_eq!(names(Some(&second)), ["NL NPO 1, LIVE NOS Journaal"]);
-        assert!(list(&root, None)[0].item.url.ends_with("vlc-record.ts"));
+        let names = |busy: &[&Path]| list(&root, busy).into_iter().map(|r| r.item.name).collect::<Vec<_>>();
+        assert_eq!(names(&[]), ["A - B", "NL NPO 1, LIVE NOS Journaal"]);
+        assert_eq!(names(&[&second]), ["NL NPO 1, LIVE NOS Journaal"]);
+        assert!(list(&root, &[])[0].item.url.ends_with("vlc-record.ts"));
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

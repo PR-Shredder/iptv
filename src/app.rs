@@ -1,8 +1,9 @@
 //! De interface: lijsten, gids, details en beheer.
 
-use crate::db::{Db, Filter, Item, Kind, Playlist, Profile, Program, Query, Watched, now};
+use crate::db::{Db, Filter, Item, Kind, PlanState, Planned, Playlist, Profile, Program, Query, Watched, now};
 use crate::player::{self, Outcome, PlayerScreen, clock};
 use crate::recording::{self, Recording};
+use crate::schedule;
 use crate::vlc::Vlc;
 use crate::update::{self, Update};
 use crate::xtream::{self, Info};
@@ -74,6 +75,7 @@ pub mod icons {
     pub const TRACKS: &str = "\u{f025}";
     pub const QUIET: &str = "\u{f027}";
     pub const MUTED: &str = "\u{f6a9}";
+    pub const REPLAY: &str = "\u{f1da}";
 }
 
 pub fn icon(glyph: &str) -> RichText {
@@ -118,12 +120,13 @@ enum Tab {
 const SELF_UPDATING: bool = cfg!(not(any(target_os = "android", target_os = "macos")));
 
 /// With the English and the Dutch name.
-const TABS: [(Tab, &str, &str, &str); 5] = [
+const TABS: [(Tab, &str, &str, &str); 6] = [
     (Tab::Home, "For You", "Voor jou", icons::HOME),
     (Tab::List(Kind::Movie), "Movies", "Films", icons::FILM),
     (Tab::List(Kind::Series), "Shows", "Series", icons::SERIES),
     (Tab::List(Kind::Live), "Live", "Live", icons::TV),
     (Tab::Guide, "Guide", "Gids", icons::CALENDAR),
+    (Tab::Recordings, "Replay", "Kijk terug", icons::REPLAY),
 ];
 /// Height of the floating tabs at the bottom of a phone, and of the room they take.
 const BOTTOM_BAR: f32 = 64.0;
@@ -150,6 +153,8 @@ struct HomeState {
 struct SearchState {
     text: String,
     rows: Vec<Row>,
+    programs: Vec<(Item, Program)>,
+    all_programs: bool,
     loaded: u64,
 }
 
@@ -211,8 +216,6 @@ struct AddForm {
     error: Option<String>,
 }
 
-// Only a few exist at a time.
-#[expect(clippy::large_enum_variant)]
 enum Action {
     Open(Item),
     Play { item: Item, parent: Option<Item>, from_start: bool },
@@ -228,7 +231,9 @@ enum Action {
     HideUpdate,
     /// With a search text.
     Show(Kind, Filter, String),
-    Recordings,
+    /// Record a programme of this channel.
+    Plan(Item, Program),
+    CancelPlan(i64),
     Search,
     Fullscreen,
     ClosePlayer,
@@ -260,6 +265,8 @@ enum Question {
 enum Message {
     Imported { playlist: Playlist, is_new: bool, result: Result<(usize, Result<usize>)> },
     GuideRefreshed,
+    /// A planned recording started or ended.
+    PlanChanged,
     UpdateChecked(Result<Option<Update>>),
     UpdateInstalled(Result<()>),
     Details { key: String, result: Result<Info> },
@@ -305,6 +312,7 @@ pub struct App {
     auto_update: bool,
     sound_devices: Vec<(String, String)>,
     recordings: Vec<Recording>,
+    planned: Vec<Planned>,
     /// Setting: show episode names exactly as the provider sends them.
     full_names: bool,
     new_profile: String,
@@ -362,6 +370,7 @@ impl App {
             auto_update: false,
             sound_devices: vec![],
             recordings: vec![],
+            planned: vec![],
             full_names: false,
             new_profile: String::new(),
             busy: None,
@@ -375,6 +384,11 @@ impl App {
         update::clean_up();
         app.check_update();
         app.refresh_old_guide();
+        let (sender, ctx) = (app.sender.clone(), app.ctx.clone());
+        schedule::start(app.db_path.clone(), move || {
+            let _ = sender.send(Message::PlanChanged);
+            ctx.request_repaint();
+        });
         Ok(app)
     }
 
@@ -480,6 +494,7 @@ impl App {
                     let result = self.reload();
                     self.check(result);
                 }
+                Message::PlanChanged => self.find_recordings(),
                 Message::UpdateChecked(result) => {
                     self.update = match result {
                         Ok(Some(update)) => UpdateState::Available(update),
@@ -491,6 +506,7 @@ impl App {
                         && self.auto_update
                         && SELF_UPDATING
                         && self.player.is_none()
+                        && !self.planned.iter().any(|p| p.state == PlanState::Busy)
                     {
                         self.install_update(update.clone());
                     }
@@ -597,11 +613,33 @@ impl App {
                 self.lists[kind as usize] = ListState { filter, search, ..Default::default() };
                 self.go_to(Tab::List(kind));
             }
-            Action::Recordings => self.go_to(Tab::Recordings),
+            Action::Plan(channel, program) => {
+                let first = !self.planned.iter().any(|p| p.state != PlanState::Missed);
+                let result = self.db.plan(self.playlist.as_ref().map_or(0, |p| p.id), &channel, &program);
+                self.check(result);
+                self.find_recordings();
+                if first && program.start > now() {
+                    self.notice = Some((t!("Recording planned", "Opname gepland").into(), if cfg!(target_os = "android") {
+                        t!("Keep PulseTv open on the screen while it is on, or the recording stops. Your plans are in Replay.", "Laat PulseTv tijdens de uitzending open op het scherm, anders stopt de opname. Je planning staat bij Kijk terug.")
+                    } else {
+                        t!("Leave PulseTv open and the computer on. You can minimize the window. Your plans are in Replay.", "Laat PulseTv open en de computer aan. Het venster mag je minimaliseren. Je planning staat bij Kijk terug.")
+                    }.into()));
+                }
+            }
+            Action::CancelPlan(id) => {
+                let result = self.db.cancel_plan(id);
+                self.check(result);
+                self.find_recordings();
+            }
             Action::Search => {
                 let kinds = [(t!("Channels", "Zenders"), Kind::Live, Filter::All), (t!("Movies", "Films"), Kind::Movie, Filter::All), (t!("Shows", "Series"), Kind::Series, Filter::All)];
                 let found = self.rows(&kinds, &self.search.text);
                 self.search.rows = self.check(found);
+                let found = match &self.playlist {
+                    Some(p) if self.search.text.trim().chars().count() > 1 => self.db.find_programs(p.id, &self.search.text, now()),
+                    _ => Ok(vec![]),
+                };
+                self.search.programs = self.check(found);
                 self.search.loaded = self.version;
             }
             Action::ClosePlayer => self.close_player(),
@@ -699,7 +737,13 @@ impl App {
     }
 
     fn find_recordings(&mut self) {
-        self.recordings = recording::list(&platform::recordings_dir(), self.player.as_ref().and_then(PlayerScreen::recording));
+        let planned = self.db.planned();
+        self.planned = self.check(planned);
+        let busy: Vec<_> = self.planned.iter().filter(|p| p.state == PlanState::Busy).map(|p| p.dir.as_path()).chain(self.player.as_ref().and_then(PlayerScreen::recording)).collect();
+        self.recordings = recording::list(&platform::recordings_dir(), &busy);
+        if cfg!(target_os = "android") {
+            platform::keep_awake(self.player.is_some() || self.planned.iter().any(|p| p.state == PlanState::Busy));
+        }
     }
 
     fn load_vlc(&mut self) {
@@ -854,7 +898,7 @@ impl App {
 
     fn end_player(&mut self) {
         if self.player.take().is_some_and(|p| p.recording().is_some()) {
-            self.notice = Some((t!("Recording saved", "Opname bewaard").into(), t!("You left the channel, so the recording has stopped. Watch it in Live, Recordings.", "Je verliet de zender, dus de opname is gestopt. Bekijk hem bij Live, Opnames.").into()));
+            self.notice = Some((t!("Recording saved", "Opname bewaard").into(), t!("You left the channel, so the recording has stopped. Watch it in Replay.", "Je verliet de zender, dus de opname is gestopt. Bekijk hem bij Kijk terug.").into()));
         }
         self.find_recordings();
     }
@@ -883,8 +927,6 @@ impl App {
             self.add = None;
         } else if self.detail.is_some() {
             self.detail = None;
-        } else if self.tab == Tab::Recordings {
-            self.go_to(Tab::List(Kind::Live));
         } else if self.docked {
             self.close_player();
         } else if cfg!(target_os = "android") {
@@ -912,7 +954,9 @@ impl App {
             }
             // In the middle, or left of that on a small tablet to leave room for the buttons on the right.
             let middle = ui.max_rect().center();
-            let pill = Rect::from_center_size(pos2(middle.x.min(ui.max_rect().right() - right - 152.0 - 222.0), middle.y), vec2(444.0, 46.0));
+            let room = ui.max_rect().right() - right - 152.0;
+            let width = (room - ui.cursor().left() - 8.0).min(540.0);
+            let pill = Rect::from_center_size(pos2(middle.x.min(room - width / 2.0), middle.y), vec2(width, 46.0));
             ui.painter().add(glass::shape(pill, 23.0, glass_tint(), 1.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(pill.shrink(4.0)).layout(Layout::top_down(Align::Min)), |ui| self.tabs(ui));
         } else {
@@ -920,9 +964,8 @@ impl App {
             let name = name.unwrap_or(match self.tab {
                 Tab::Search => t!("Search", "Zoeken"),
                 Tab::Manage => t!("Settings", "Beheer"),
-                Tab::Recordings => "Live",
                 _ if self.home.scrolled => "",
-                _ => "PulseTv",
+                _ => update::NAME,
             });
             ui.label(RichText::new(name).size(25.0).family(semibold()));
         }
@@ -967,10 +1010,11 @@ impl App {
     fn tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let width = ui.available_width() / TABS.len() as f32;
             for (tab, english, dutch, _) in TABS {
                 let label = t!(english, dutch);
-                let selected = self.is_on(tab);
-                let (rect, response) = ui.allocate_exact_size(vec2(436.0 / TABS.len() as f32, 38.0), Sense::click());
+                let selected = self.tab == tab;
+                let (rect, response) = ui.allocate_exact_size(vec2(width, 38.0), Sense::click());
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
                 if selected {
                     ui.painter().rect_filled(rect, 19.0, TEXT);
@@ -979,17 +1023,12 @@ impl App {
                     ui.painter().rect_stroke(rect, 19.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 }
                 let color = if selected { Color32::BLACK } else if response.hovered() { TEXT } else { MUTED };
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::new(15.0, semibold()), color);
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::new(if width < 80.0 { 13.0 } else { 15.0 }, semibold()), color);
                 if response.clicked() {
                     self.go_to(tab);
                 }
             }
         });
-    }
-
-    /// The recordings belong to Live.
-    fn is_on(&self, tab: Tab) -> bool {
-        self.tab == tab || (self.tab == Tab::Recordings && tab == Tab::List(Kind::Live))
     }
 
     /// The tabs of a phone, within reach of a thumb.
@@ -1001,7 +1040,7 @@ impl App {
         let inner = bar.shrink(5.0);
         let width = inner.width() / TABS.len() as f32;
         for (i, (tab, english, dutch, glyph)) in TABS.into_iter().enumerate() {
-            let (label, selected) = (t!(english, dutch), self.is_on(tab));
+            let (label, selected) = (t!(english, dutch), self.tab == tab);
             let rect = Rect::from_min_size(inner.min + vec2(i as f32 * width, 0.0), vec2(width, inner.height()));
             let response = ui.interact(rect, ui.scope_id().with(("bottom tab", i)), Sense::click());
             response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
@@ -1011,7 +1050,7 @@ impl App {
             focus_ring(ui, &response);
             let color = if selected { ACCENT } else { MUTED };
             ui.painter().text(rect.center_top() + vec2(0.0, 19.0), egui::Align2::CENTER_CENTER, glyph, glyph_font(20.0), color);
-            ui.painter().text(rect.center_top() + vec2(0.0, 41.0), egui::Align2::CENTER_CENTER, label, FontId::new(12.5, semibold()), if selected { TEXT } else { MUTED });
+            ui.painter().text(rect.center_top() + vec2(0.0, 41.0), egui::Align2::CENTER_CENTER, label, FontId::new(if width < 62.0 { 11.0 } else { 12.5 }, semibold()), if selected { TEXT } else { MUTED });
             if response.clicked() {
                 self.go_to(tab);
             }
@@ -1059,7 +1098,7 @@ impl App {
                 let (logo, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
                 picture(ui, logo, Some(LOGO), Some(22.0));
                 ui.add_space(20.0);
-                ui.label(RichText::new(t!("Welcome to PulseTv", "Welkom bij PulseTv")).size(30.0).family(semibold()));
+                ui.label(RichText::new(tf!("Welcome to {}", "Welkom bij {}", update::NAME)).size(30.0).family(semibold()));
                 let (text, button) = if self.playlist.is_none() { (t!("Add your own playlist to get started.", "Voeg je eigen afspeellijst toe om te beginnen."), true) } else { (t!("This playlist is empty.", "Deze afspeellijst is leeg."), false) };
                 ui.label(RichText::new(text).size(17.0).color(MUTED));
                 ui.add_space(20.0);
@@ -1173,12 +1212,13 @@ impl App {
     fn search_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.label(icon(icons::SEARCH).size(24.0).color(MUTED));
-            let field = egui::TextEdit::singleline(&mut self.search.text).font(FontId::new(26.0, semibold())).frame(egui::Frame::NONE).hint_text(t!("Search channels, movies and shows", "Zoek zenders, films en series"));
+            let field = egui::TextEdit::singleline(&mut self.search.text).font(FontId::new(26.0, semibold())).frame(egui::Frame::NONE).hint_text(t!("Search channels, programmes, movies and shows", "Zoek zenders, programma's, films en series"));
             let response = ui.add_sized([ui.available_width(), 52.0], field);
             if self.search.text.is_empty() && self.search.loaded == 0 && !cfg!(target_os = "android") {
                 response.request_focus();
             }
             if response.changed() || self.search.loaded != self.version {
+                self.search.all_programs = false;
                 actions.push(Action::Search);
             }
         });
@@ -1187,7 +1227,9 @@ impl App {
             return;
         }
         egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
-            if self.search.rows.is_empty() {
+            let more = ui.scope(|ui| self.found_programs(ui, actions)).inner;
+            self.search.all_programs |= more;
+            if self.search.rows.is_empty() && self.search.programs.is_empty() {
                 ui.add_space(40.0);
                 ui.vertical_centered(|ui| ui.label(RichText::new(t!("Nothing found. Try another search.", "Niets gevonden. Probeer een andere zoekterm.")).color(MUTED)));
             }
@@ -1351,19 +1393,6 @@ impl App {
             });
         });
         ui.add_space(4.0);
-        if kind == Kind::Live && !self.recordings.is_empty() {
-            let text = tf!("Recordings ({})", "Opnames ({})", self.recordings.len());
-            let (rect, response) = clickable(ui, vec2(ui.available_width(), 44.0), &text);
-            panel(ui, rect, 12.0, if response.hovered() { RAISED } else { SURFACE });
-            focus_ring(ui, &response);
-            ui.painter().circle_filled(rect.left_center() + vec2(22.0, 0.0), 6.0, ACCENT);
-            line(ui, rect.with_min_x(rect.left() + 42.0).translate(vec2(0.0, 11.0)), &text, 16.0, TEXT);
-            ui.painter().text(rect.right_center() - vec2(20.0, 0.0), egui::Align2::CENTER_CENTER, icons::RIGHT, glyph_font(13.0), MUTED);
-            if response.clicked() {
-                actions.push(Action::Recordings);
-            }
-            ui.add_space(4.0);
-        }
         let list = &mut self.lists[index];
         let mut scroll = egui::ScrollArea::vertical().id_salt(("list", index)).auto_shrink(false);
         if changed {
@@ -1655,7 +1684,7 @@ impl App {
 
         if let Some((channel, p)) = &self.guide.selected.clone() {
             let docked = self.is_beside();
-            let height = if docked { 190.0 } else if wide { 150.0 } else { 128.0 };
+            let height = if docked { 190.0 } else if wide { 150.0 } else { 136.0 };
             let (mut rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
             if docked {
                 let screen = Rect::from_min_size(rect.min, vec2(height * 16.0 / 9.0, height));
@@ -1670,7 +1699,7 @@ impl App {
                     text.min.x = logo.right() + 20.0;
                 }
             }
-            ui.scope_builder(egui::UiBuilder::new().max_rect(text.with_max_x(text.right() - 130.0)), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(text.with_max_x(text.right() - 158.0)), |ui| {
                 ui.spacing_mut().item_spacing.y = 5.0;
                 ui.add(egui::Label::new(RichText::new(&channel.name).size(14.0).color(ACCENT)).truncate());
                 ui.add(egui::Label::new(RichText::new(&p.title).size(20.0).family(semibold())).truncate());
@@ -1682,12 +1711,14 @@ impl App {
                 if play_button(ui, t!("Watch live", "Kijk live")).clicked() {
                     actions.push(Action::Open(channel.clone()));
                 }
+                ui.add_space(8.0 - ui.spacing().item_spacing.y);
+                self.record_button(ui, channel, p, actions);
             });
             ui.advance_cursor_after_rect(rect);
             ui.add_space(6.0);
         }
 
-        let guide = &mut self.guide;
+        let (guide, planned) = (&mut self.guide, &self.planned);
         ui.horizontal(|ui| {
             for (offset, label) in [(-1, t!("Yesterday", "Gisteren").into()), (0, t!("Today", "Vandaag").into()), (1, t!("Tomorrow", "Morgen").into())].into_iter().chain((2..=3).map(|n| {
                 let day = Local::now().date_naive() + chrono::Duration::days(n);
@@ -1749,6 +1780,9 @@ impl App {
                         let text = Rect::from_min_max(pos2(rect.left().max(grid.left()) + 10.0, rect.top()), pos2(rect.right() - 6.0, rect.bottom()));
                         if text.width() > 24.0 {
                             line(ui, text.translate(vec2(0.0, 9.0)), &time_of(p.start), 12.0, if is_now { TEXT } else { DIM });
+                            if plan_for(planned, channel, p).is_some() {
+                                ui.painter().circle_filled(text.left_top() + vec2(46.0, 17.0), 4.0, ACCENT);
+                            }
                             line(ui, text.translate(vec2(0.0, 28.0)), &p.title, 15.0, TEXT);
                         }
                         if response.clicked() {
@@ -1795,17 +1829,78 @@ impl App {
         }
     }
 
+    /// Plans or cancels a recording; nothing for what is over.
+    fn record_button(&self, ui: &mut Ui, channel: &Item, p: &Program, actions: &mut Vec<Action>) {
+        if p.end <= now() {
+            return;
+        }
+        let (label, action) = match plan_for(&self.planned, channel, p) {
+            Some(plan) if plan.state == PlanState::Busy => (t!("Stop recording", "Stop opname"), Action::CancelPlan(plan.id)),
+            Some(plan) => (t!("Don't record", "Niet opnemen"), Action::CancelPlan(plan.id)),
+            None => (t!("Record", "Opnemen"), Action::Plan(channel.clone(), p.clone())),
+        };
+        if soft_button(ui, label).clicked() {
+            actions.push(action);
+        }
+    }
+
+    /// Programmes on TV now and later.
+    fn found_programs(&self, ui: &mut Ui, actions: &mut Vec<Action>) -> bool {
+        const FEW: usize = 4;
+        let found = &self.search.programs;
+        if found.is_empty() {
+            return false;
+        }
+        ui.spacing_mut().item_spacing.y = 8.0;
+        ui.heading(t!("On TV", "Op tv"));
+        for (channel, p) in found.iter().take(if self.search.all_programs { usize::MAX } else { FEW }) {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 66.0), Sense::hover());
+            panel(ui, rect, 12.0, SURFACE);
+            let text = Rect::from_min_max(rect.min + vec2(16.0, 11.0), rect.max - vec2(168.0, 0.0));
+            line(ui, text, &p.title, 16.0, TEXT);
+            line(ui, text.translate(vec2(0.0, 23.0)), &format!("{}, {}", moment(p.start), channel.name), 13.0, MUTED);
+            let button = Rect::from_min_max(pos2(rect.right() - 160.0, rect.top() + 10.0), rect.max - vec2(12.0, 10.0));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(button).id_salt((&channel.key, p.start)).layout(Layout::right_to_left(Align::Center)), |ui| self.record_button(ui, channel, p, actions));
+        }
+        let more = !self.search.all_programs && found.len() > FEW && soft_button(ui, &tf!("Show all {}", "Toon alle {}", found.len())).clicked();
+        ui.add_space(16.0);
+        more
+    }
+
     fn recordings_screen(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
-        ui.horizontal(|ui| {
-            if icon_button(ui, icons::BACK, t!("Back", "Terug")).clicked() {
-                actions.push(Action::Show(Kind::Live, Filter::All, String::new()));
+        egui::ScrollArea::vertical().id_salt("recordings").auto_shrink(false).show(ui, |ui| {
+            if !self.planned.is_empty() {
+                ui.heading(t!("Planned", "Gepland"));
+            }
+            for p in &self.planned {
+                let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
+                panel(ui, rect, 12.0, SURFACE);
+                let busy = p.state == PlanState::Busy;
+                if busy {
+                    ui.painter().circle_filled(rect.left_center() + vec2(32.0, 0.0), 8.0, ACCENT);
+                } else {
+                    ui.painter().text(rect.left_center() + vec2(32.0, 0.0), egui::Align2::CENTER_CENTER, icons::CALENDAR, glyph_font(18.0), MUTED);
+                }
+                let text = Rect::from_min_max(pos2(rect.left() + 64.0, rect.top() + 12.0), pos2(rect.right() - 60.0, rect.bottom()));
+                line(ui, text, &p.title, 16.0, TEXT);
+                let (info, color) = match p.state {
+                    PlanState::Busy => (tf!("Recording now, until {}. {}", "Wordt nu opgenomen, tot {}. {}", time_of(p.end), p.channel), TEXT),
+                    PlanState::Waiting => (format!("{} - {}, {}", moment(p.start), time_of(p.end), p.channel), MUTED),
+                    PlanState::Missed => (tf!("Not recorded: PulseTv was closed or {} gave no picture", "Niet opgenomen: PulseTv was dicht of {} gaf geen beeld", p.channel), ERROR),
+                };
+                line(ui, text.translate(vec2(0.0, 23.0)), &info, 13.0, color);
+                let cancel = Rect::from_center_size(rect.right_center() - vec2(30.0, 0.0), Vec2::splat(44.0));
+                let mut cancel = ui.new_child(egui::UiBuilder::new().max_rect(cancel).id_salt(("plan", p.id)).layout(Layout::top_down(Align::Center)));
+                if icon_button(&mut cancel, icons::CLOSE, if busy { t!("Stop recording", "Opname stoppen") } else { t!("Remove from the list", "Van de lijst halen") }).clicked() {
+                    actions.push(Action::CancelPlan(p.id));
+                }
+            }
+            if !self.planned.is_empty() {
+                ui.add_space(16.0);
             }
             ui.heading(t!("Recordings", "Opnames"));
-        });
-        ui.add_space(4.0);
-        egui::ScrollArea::vertical().id_salt("recordings").auto_shrink(false).show(ui, |ui| {
             if self.recordings.is_empty() {
-                ui.label(RichText::new(t!("No recordings yet. Choose the red button while you watch a channel.", "Nog geen opnames. Kies de rode knop terwijl je een zender kijkt.")).color(MUTED));
+                ui.label(RichText::new(t!("No recordings yet. Press the red button while you watch a channel, or choose Record for a programme in Guide or Search.", "Nog geen opnames. Druk op de rode knop terwijl je een zender kijkt, of kies Opnemen bij een programma in Gids of Zoeken.")).color(MUTED));
             }
             for recording in &self.recordings {
                 let item = &recording.item;
@@ -1944,7 +2039,7 @@ impl App {
             UpdateState::Installing => t!("Downloading the new version. The app restarts afterwards.", "Nieuwe versie downloaden. De app start daarna opnieuw.").into(),
             UpdateState::Failed(error) => error.clone(),
         };
-        ui.label(RichText::new(format!("PulseTv {}. {text}", update::VERSION)).color(MUTED));
+        ui.label(RichText::new(format!("{} {}. {text}", update::NAME, update::VERSION)).color(MUTED));
         match &self.update {
             UpdateState::Checking | UpdateState::Installing => {
                 ui.spinner();
@@ -2427,6 +2522,22 @@ fn program_bar(ui: &mut Ui, p: &Program) {
     });
 }
 
+fn plan_for<'a>(planned: &'a [Planned], channel: &Item, p: &Program) -> Option<&'a Planned> {
+    planned.iter().find(|plan| plan.key == channel.key && plan.start == p.start && plan.state != PlanState::Missed)
+}
+
+/// Such as "Tomorrow 20:30".
+fn moment(t: i64) -> String {
+    let Some(at) = Local.timestamp_opt(t, 0).single() else { return String::new() };
+    let day = match (at.date_naive() - Local::now().date_naive()).num_days() {
+        0 => t!("Today", "Vandaag").into(),
+        1 => t!("Tomorrow", "Morgen").into(),
+        2..=6 => weekday(at.date_naive()).to_owned(),
+        _ => at.format("%d-%m").to_string(),
+    };
+    format!("{day} {}", at.format("%H:%M"))
+}
+
 pub fn time_of(t: i64) -> String {
     Local.timestamp_opt(t, 0).single().map_or(String::new(), |t| t.format("%H:%M").to_string())
 }
@@ -2573,7 +2684,8 @@ fn file_choice(ui: &mut Ui, form: &mut AddForm, _sender: &Sender<Message>) {
         .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8")))
         .collect();
     if files.is_empty() {
-        ui.label(t!("Copy the file over USB to the folder Android/data/nl.mijniptv.app/files. It will then appear here.", "Zet het bestand via USB in de map Android/data/nl.mijniptv.app/files. Het verschijnt dan hier."));
+        let folder = if update::TEST { "nl.mijniptv.test" } else { "nl.mijniptv.app" };
+        ui.label(tf!("Copy the file over USB to the folder Android/data/{}/files. It will then appear here.", "Zet het bestand via USB in de map Android/data/{}/files. Het verschijnt dan hier.", folder));
     }
     for file in files {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();

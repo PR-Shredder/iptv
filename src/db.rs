@@ -66,6 +66,31 @@ pub struct Program {
     pub description: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PlanState {
+    Waiting,
+    Busy,
+    /// The app was closed, or the channel gave nothing.
+    Missed,
+}
+
+/// A programme to record.
+#[derive(Clone, Debug)]
+pub struct Planned {
+    pub id: i64,
+    pub playlist: i64,
+    /// Of the channel, like `url`.
+    pub key: String,
+    pub channel: String,
+    pub url: String,
+    pub title: String,
+    pub start: i64,
+    pub end: i64,
+    pub state: PlanState,
+    /// While busy: the folder it is written to.
+    pub dir: std::path::PathBuf,
+}
+
 impl Program {
     /// How much of it is over, from 0 to 1.
     pub fn part(&self, at: i64) -> f32 {
@@ -134,6 +159,9 @@ CREATE TABLE IF NOT EXISTS progress (profile INTEGER NOT NULL, key TEXT NOT NULL
   watched INTEGER NOT NULL, PRIMARY KEY (profile, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS look (key TEXT NOT NULL, episode TEXT NOT NULL, looks BLOB NOT NULL, PRIMARY KEY (key, episode));
+CREATE TABLE IF NOT EXISTS planned (id INTEGER PRIMARY KEY AUTOINCREMENT, playlist INTEGER NOT NULL, key TEXT NOT NULL, channel TEXT NOT NULL,
+  url TEXT NOT NULL, title TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, state INTEGER NOT NULL DEFAULT 0, dir TEXT NOT NULL DEFAULT '',
+  UNIQUE (key, start));
 INSERT INTO profile (name) SELECT 'Me' WHERE NOT EXISTS (SELECT 1 FROM profile);
 ";
 
@@ -296,7 +324,7 @@ impl Db {
         for table in ["favorite", "progress", "look"] {
             tx.execute(&format!("DELETE FROM {table} WHERE substr(key, 1, ?)=?"), params![prefix.len() as i64, prefix])?;
         }
-        for table in ["program", "item"] {
+        for table in ["program", "item", "planned"] {
             tx.execute(&format!("DELETE FROM {table} WHERE playlist=?"), [id])?;
         }
         tx.execute("DELETE FROM playlist WHERE id=?", [id])?;
@@ -402,6 +430,68 @@ impl Db {
             params![playlist, tvg_id.to_ascii_lowercase(), to, from],
             read_program,
         )
+    }
+
+    /// What is on now or later with this in its title, soonest first, each with the first channel that has it.
+    // shortcut: accented capitals only match as typed, add a search column like item has if that is missed
+    pub fn find_programs(&self, playlist: i64, search: &str, at: i64) -> Result<Vec<(Item, Program)>> {
+        let programs = self.list(
+            "SELECT tvg_id, start, end, title, description FROM program WHERE playlist=?1 AND end>?2 AND instr(lower(title), lower(?3))>0 ORDER BY start LIMIT 200",
+            params![playlist, at, search.trim()],
+            read_program,
+        )?;
+        let ids: HashSet<&str> = programs.iter().map(|p| p.tvg_id.as_str()).collect();
+        let channels = self.list(
+            &format!(
+                "SELECT {ITEM_COLUMNS} FROM item i WHERE i.playlist=? AND i.kind=0
+                 AND lower(i.tvg_id) IN (SELECT value FROM json_each(?)) ORDER BY i.id DESC"
+            ),
+            params![playlist, serde_json::to_string(&ids)?],
+            read_item,
+        )?;
+        // The first channel is read last, so it stays.
+        let channels: HashMap<String, Item> = channels.into_iter().filter_map(|c| Some((c.tvg_id.as_ref()?.to_ascii_lowercase(), c))).collect();
+        Ok(programs.into_iter().filter_map(|p| Some((channels.get(&p.tvg_id)?.clone(), p))).collect())
+    }
+
+    /// Planning something that was missed or already planned starts afresh.
+    pub fn plan(&self, playlist: i64, channel: &Item, p: &Program) -> Result<()> {
+        self.0.execute(
+            "INSERT OR REPLACE INTO planned (playlist, key, channel, url, title, start, end) VALUES (?,?,?,?,?,?,?)",
+            params![playlist, channel.key, channel.name, channel.url, p.title, p.start, p.end],
+        )?;
+        Ok(())
+    }
+
+    pub fn planned(&self) -> Result<Vec<Planned>> {
+        self.list("SELECT id, playlist, key, channel, url, title, start, end, state, dir FROM planned ORDER BY start, id", [], |r| {
+            Ok(Planned {
+                id: r.get(0)?,
+                playlist: r.get(1)?,
+                key: r.get(2)?,
+                channel: r.get(3)?,
+                url: r.get(4)?,
+                title: r.get(5)?,
+                start: r.get(6)?,
+                end: r.get(7)?,
+                state: match r.get(8)? {
+                    0 => PlanState::Waiting,
+                    1 => PlanState::Busy,
+                    _ => PlanState::Missed,
+                },
+                dir: r.get::<_, String>(9)?.into(),
+            })
+        })
+    }
+
+    pub fn set_plan(&self, id: i64, state: PlanState, dir: &Path) -> Result<()> {
+        self.0.execute("UPDATE planned SET state=?, dir=? WHERE id=?", params![state as i64, dir.to_string_lossy(), id])?;
+        Ok(())
+    }
+
+    pub fn cancel_plan(&self, id: i64) -> Result<()> {
+        self.0.execute("DELETE FROM planned WHERE id=?", [id])?;
+        Ok(())
     }
 
     pub fn favorites(&self, profile: i64) -> Result<HashSet<String>> {

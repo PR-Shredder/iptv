@@ -9,7 +9,8 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - M3U- en M3U8-lijsten van een internetadres of uit een bestand, en Xtream Codes-accounts met live-tv, films en series.
 - Startscherm **Voor jou** met een grote afbeelding en rijen: laatst bekeken, favorieten, films, series en zenders.
 - Live-tv naast de zenderlijst, met het programma van nu en straks. Klik op het beeld voor groot beeld.
-- Live-tv **opnemen** met de rode knop, en terugkijken bij **Live**, **Opnames**. Je kunt ondertussen door de app bladeren. De opname stopt als je van zender wisselt, de app sluit of hem op Android naar de achtergrond stuurt. Opnames staan in `Video's/PulseTv` (Windows), `Films/PulseTv` (Mac) of de app-map (Android).
+- Live-tv **opnemen** met de rode knop, en terugkijken bij **Kijk terug**. Je kunt ondertussen door de app bladeren. De opname stopt als je van zender wisselt, de app sluit of hem op Android naar de achtergrond stuurt. Opnames staan in `Video's/PulseTv` (Windows), `Films/PulseTv` (Mac) of de app-map (Android).
+- Een programma dat later komt opzoeken bij **Zoeken** of **Gids** en vooraf laten **opnemen**, ook terwijl je iets anders kijkt. De app moet dan open staan (op de computer mag hij geminimaliseerd zijn). Kijk je ondertussen iets anders, dan gebruikt dat twee verbindingen bij je aanbieder.
 - Een speler met zwevende glazen knoppen: 10 seconden terug of vooruit, pauze, een tijdbalk en volledig scherm.
 - Geluidsspoor, ondertiteling, volume en het apparaat voor het geluid kiezen in de speler. De app onthoudt je keuze.
 - **Direct geluid** stuurt Dolby en DTS onbewerkt naar een receiver of soundbar.
@@ -106,7 +107,9 @@ cargo test -- --include-ignored
 
 ### Een nieuwe versie uitbrengen
 
-Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en bewaart het als release `v<versie>`. Download die bestanden en zet ze op [pulsetv.ondaylit.nl](https://pulsetv.ondaylit.nl) met `DAYLIT_PASSWORD=... site/publish.sh <versie> <map>`; pas dan ziet iedereen de nieuwe versie. De site bewaart de nieuwste en de vorige. De bestanden:
+Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en bewaart het als release `v<versie>`. Download die bestanden en lever ze met `site/deliver.sh` aan Daylit. Dat zet ze alleen op Test; met de knop in Mijn Daylit komen ze op [pulsetv.ondaylit.nl](https://pulsetv.ondaylit.nl) en ziet iedereen de nieuwe versie. De site bewaart de nieuwste en de vorige.
+
+Een testversie, **t.PulseTv**, maak je met `site/test.sh <nummer>`. Die staat als aparte app naast de gewone, met eigen gegevens en updates. De bestanden:
 
 - `PulseTv-setup.exe`: het installatieprogramma voor Windows
 - `PulseTv-windows-x64.zip`: de hele map, voor Windows zonder installatie

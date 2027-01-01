@@ -184,7 +184,7 @@ impl PlayerScreen {
         let Some(player) = &self.player else { return };
         let message = if self.recording.take().is_some() {
             player.stop_recording();
-            t!("Saved in Live, Recordings", "Bewaard bij Live, Opnames")
+            t!("Saved in Replay", "Bewaard bij Kijk terug")
         } else {
             let at = chrono::Local::now().naive_local();
             match crate::recording::new_dir(&platform::recordings_dir(), &self.item.name, on_now.map(|p| p.title.as_str()), at) {

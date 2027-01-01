@@ -43,7 +43,12 @@ done
 "$tools/aapt2" compile --dir android/res -o "$out/res.zip"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 code=$(echo "$version" | awk -F. '{ print $1 * 10000 + $2 * 100 + $3 }')
-"$tools/aapt2" link --version-name "$version" --version-code "$code" -I "$platform/android.jar" --manifest android/AndroidManifest.xml -o "$out/unsigned.apk" "$out/res.zip"
+manifest=android/AndroidManifest.xml
+if [ -n "${PULSETV_TEST:-}" ]; then # An app of its own, next to the normal one; see site/test.sh.
+    version=$PULSETV_TEST code=$((code * 1000 + ${PULSETV_TEST##*.})) manifest=$out/AndroidManifest.xml
+    sed 's/package="nl.mijniptv.app"/package="nl.mijniptv.test"/; s/label="PulseTv"/label="t.PulseTv"/' android/AndroidManifest.xml > "$manifest"
+fi
+"$tools/aapt2" link --version-name "$version" --version-code "$code" -I "$platform/android.jar" --manifest "$manifest" -o "$out/unsigned.apk" "$out/res.zip"
 (cd "$out" && zip -qr unsigned.apk lib)
 "$tools/zipalign" -f 4 "$out/unsigned.apk" "$out/aligned.apk"
 

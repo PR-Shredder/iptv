@@ -5,10 +5,17 @@ use anyhow::{Context, Result, bail};
 use std::io::Read;
 use std::path::Path;
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Holds only the number of the newest version.
-const LATEST: &str = "https://pulsetv.ondaylit.nl/version.txt";
-const DOWNLOADS: &str = "https://pulsetv.ondaylit.nl/download/";
+/// Set by site/test.sh to a version such as 0.8.1.2: a test version is an app of its own, next to the normal one.
+const TEST_VERSION: Option<&str> = option_env!("PULSETV_TEST");
+pub const TEST: bool = TEST_VERSION.is_some();
+pub const NAME: &str = if TEST { "t.PulseTv" } else { "PulseTv" };
+pub const VERSION: &str = match TEST_VERSION {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
+const SITE: &str = if TEST { "https://pulsetv.ondaylit.nl/test/" } else { "https://pulsetv.ondaylit.nl/" };
+/// The files of a test version start with this too.
+const PREFIX: &str = if TEST { "t." } else { "" };
 const FILE: &str = if cfg!(target_os = "android") {
     "PulseTv-android.apk"
 } else if cfg!(target_os = "macos") {
@@ -24,7 +31,7 @@ pub struct Update {
 }
 
 pub fn check() -> Result<Option<Update>> {
-    Ok(newer(&latest(fetch(LATEST)?)?, VERSION))
+    Ok(newer(&latest(fetch(&format!("{SITE}version.txt"))?)?, VERSION))
 }
 
 /// Only accepts a version number, because it ends up in the address of the download.
@@ -39,11 +46,12 @@ fn latest(answer: impl Read) -> Result<String> {
 }
 
 fn newer(version: &str, current: &str) -> Option<Update> {
-    (parse(version)? > parse(current)?).then(|| Update { version: version.to_owned(), url: format!("{DOWNLOADS}{version}/{FILE}") })
+    (parse(version)? > parse(current)?).then(|| Update { version: version.to_owned(), url: format!("{SITE}download/{version}/{PREFIX}{FILE}") })
 }
 
-fn parse(version: &str) -> Option<[u32; 3]> {
-    version.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<_>>>()?.try_into().ok()
+fn parse(version: &str) -> Option<Vec<u32>> {
+    let numbers = version.split('.').map(|n| n.parse().ok()).collect::<Option<Vec<_>>>()?;
+    (3..=4).contains(&numbers.len()).then_some(numbers)
 }
 
 /// Downloads the new program and starts it; the caller then closes this one.
@@ -91,9 +99,10 @@ mod tests {
         for wrong in ["", "<html>", "1.0", "1.0.0/../../x", "https://elders.test/1.0.0"] {
             assert!(latest(wrong.as_bytes()).is_err(), "{wrong}");
         }
-        assert_eq!(newer("0.10.0", "0.9.1").unwrap().url, format!("{DOWNLOADS}0.10.0/{FILE}"));
+        assert_eq!(newer("0.10.0", "0.9.1").unwrap().url, format!("{SITE}download/0.10.0/{PREFIX}{FILE}"));
         assert_eq!(newer("0.10.0", "0.10.0"), None);
         assert_eq!(newer("0.9.0", "0.10.0"), None);
+        assert!(newer("0.8.1.10", "0.8.1.9").is_some() && newer("0.8.2", "0.8.1.9").is_some());
     }
 
     #[test]
@@ -114,6 +123,6 @@ mod tests {
     #[test]
     #[ignore]
     fn finds_the_version_on_the_site() {
-        latest(fetch(LATEST).unwrap()).unwrap();
+        latest(fetch(&format!("{SITE}version.txt")).unwrap()).unwrap();
     }
 }

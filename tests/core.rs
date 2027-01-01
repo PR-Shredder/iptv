@@ -148,6 +148,17 @@ fn imports_gzipped_guide() {
     let programs = db.programs(playlist.id, "een.NL", now() - 86_400, now() + 86_400).unwrap();
     assert_eq!(programs.iter().map(|p| (p.title.as_str(), p.description.as_str())).collect::<Vec<_>>(), [("Journaal & weer", "Uitleg"), ("Straks", "")]);
     assert_eq!(names(&db.with_guide(playlist.id).unwrap()), ["Café Eén, extra"]);
+
+    let found = db.find_programs(playlist.id, "STRAKS", now()).unwrap();
+    assert_eq!(found.iter().map(|(c, p)| (c.name.as_str(), p.title.as_str())).collect::<Vec<_>>(), [("Café Eén, extra", "Straks")]);
+    assert!(db.find_programs(playlist.id, "straks", now() + 86_400).unwrap().is_empty());
+    for _ in 0..2 {
+        db.plan(playlist.id, &found[0].0, &found[0].1).unwrap();
+    }
+    let planned = db.planned().unwrap();
+    assert_eq!(planned.iter().map(|p| (p.key.as_str(), p.title.as_str())).collect::<Vec<_>>(), [(found[0].0.key.as_str(), "Straks")]);
+    db.cancel_plan(planned[0].id).unwrap();
+    assert!(db.planned().unwrap().is_empty());
 }
 
 #[test]

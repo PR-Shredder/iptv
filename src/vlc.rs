@@ -269,6 +269,35 @@ impl Vlc {
         found
     }
 
+    /// Copies the stream as it is to a .ts file, which stays playable when it is cut off.
+    pub fn save(&'static self, url: &str, file: &std::path::Path) -> Result<Saver> {
+        // In a quoted part of VLC's stream output these three need a backslash.
+        let path = file.to_string_lossy().replace('\\', r"\\").replace('\'', r"\'").replace('"', r#"\""#);
+        let output = CString::new(format!(":sout=#std{{access=file,mux=ts,dst='{path}'}}"))?;
+        let url = CString::new(url)?;
+        unsafe {
+            let api = self.api;
+            let media = (api.media_new_location)(self.instance, url.as_ptr());
+            for option in [output.as_c_str(), c":sout-all"] {
+                (api.media_add_option)(media, option.as_ptr());
+            }
+            let player = (api.media_player_new_from_media)(media);
+            (api.media_release)(media);
+            (api.media_player_play)(player);
+            Ok(Saver { vlc: self, player })
+        }
+    }
+
+    fn state_of(&self, player: Ptr) -> State {
+        match unsafe { (self.api.media_player_get_state)(player) } {
+            3 => State::Playing,
+            4 => State::Paused,
+            5 | 6 => State::Ended,
+            7 => State::Failed,
+            _ => State::Loading,
+        }
+    }
+
     /// `on_frame` is called from a VLC thread for every new picture.
     pub fn play(&'static self, url: &str, start_ms: i64, device: &str, on_frame: impl Fn() + Send + Sync + 'static) -> Result<Player> {
         let url = CString::new(url)?;
@@ -295,6 +324,30 @@ impl Vlc {
             started.set_sound_device(device);
             (api.media_player_play)(player);
             Ok(started)
+        }
+    }
+}
+
+/// Writes a stream to a file without showing it, until it is dropped.
+pub struct Saver {
+    vlc: &'static Vlc,
+    player: Ptr,
+}
+
+// libvlc is thread-safe.
+unsafe impl Send for Saver {}
+
+impl Saver {
+    pub fn state(&self) -> State {
+        self.vlc.state_of(self.player)
+    }
+}
+
+impl Drop for Saver {
+    fn drop(&mut self) {
+        unsafe {
+            (self.vlc.api.media_player_stop)(self.player);
+            (self.vlc.api.media_player_release)(self.player);
         }
     }
 }
@@ -454,13 +507,7 @@ impl Player {
     }
 
     pub fn state(&self) -> State {
-        match unsafe { (self.vlc.api.media_player_get_state)(self.player) } {
-            3 => State::Playing,
-            4 => State::Paused,
-            5 | 6 => State::Ended,
-            7 => State::Failed,
-            _ => State::Loading,
-        }
+        self.vlc.state_of(self.player)
     }
 
     /// The part of VLC that reads the stream, as long as `work` runs.

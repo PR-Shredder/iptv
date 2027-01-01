@@ -162,7 +162,7 @@ pub fn data_dir() -> PathBuf {
             .map(PathBuf::from)
             .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))
     };
-    base.unwrap_or_default().join("mijn-iptv")
+    base.unwrap_or_default().join(if crate::update::TEST { "mijn-iptv-test" } else { "mijn-iptv" })
 }
 
 #[cfg(not(target_os = "android"))]
@@ -180,7 +180,7 @@ pub fn recordings_dir() -> std::path::PathBuf {
     #[cfg(not(target_os = "android"))]
     {
         let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map_or_else(data_dir, PathBuf::from);
-        home.join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" }).join("PulseTv")
+        home.join(if cfg!(target_os = "macos") { "Movies" } else { "Videos" }).join(crate::update::NAME)
     }
 }
 
@@ -195,20 +195,41 @@ pub fn keep_awake(on: bool) {
     unsafe { SetThreadExecutionState(if on { CONTINUOUS | SYSTEM_AND_DISPLAY_REQUIRED } else { CONTINUOUS }) };
 }
 
+/// The same for a recording in the background; here it counts per thread, and the recorder has its own.
+#[cfg(windows)]
+pub fn keep_running(on: bool) {
+    keep_awake(on);
+}
+
 /// The system's own tool; it also stops by itself when this app does.
 #[cfg(target_os = "macos")]
 pub fn keep_awake(on: bool) {
-    use std::process::{Child, Command};
-    static RUNNING: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
-    let mut running = RUNNING.lock().unwrap();
+    static RUNNING: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+    caffeinate(&RUNNING, "-di", on);
+}
+
+/// For a recording in the background; the screen may go off.
+#[cfg(target_os = "macos")]
+pub fn keep_running(on: bool) {
+    static RUNNING: std::sync::Mutex<Option<std::process::Child>> = std::sync::Mutex::new(None);
+    caffeinate(&RUNNING, "-i", on);
+}
+
+#[cfg(target_os = "macos")]
+fn caffeinate(running: &std::sync::Mutex<Option<std::process::Child>>, what: &str, on: bool) {
+    let mut running = running.lock().unwrap();
     if let Some(mut child) = running.take() {
         let _ = child.kill();
         let _ = child.wait();
     }
     if on {
-        *running = Command::new("/usr/bin/caffeinate").args(["-di", "-w", &std::process::id().to_string()]).spawn().ok();
+        *running = std::process::Command::new("/usr/bin/caffeinate").args([what, "-w", &std::process::id().to_string()]).spawn().ok();
     }
 }
 
 #[cfg(not(any(windows, target_os = "android", target_os = "macos")))]
 pub fn keep_awake(_on: bool) {}
+
+/// On Android the app keeps the screen on instead, see App::find_recordings.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn keep_running(_on: bool) {}
