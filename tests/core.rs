@@ -62,7 +62,7 @@ fn import_m3u(db: &mut Db) -> (Playlist, String, Pages) {
 }
 
 fn live(playlist: &Playlist) -> Query<'static> {
-    Query { playlist: playlist.id, profile: 1, kind: Kind::Live, search: "", group: None, filter: Filter::All }
+    Query { playlist: playlist.id, profile: 1, kind: Kind::Live, search: "", group: None, language: None, filter: Filter::All }
 }
 
 fn names(items: &[Item]) -> Vec<&str> {
@@ -99,7 +99,7 @@ fn searches_and_keeps_favorites_after_refresh() {
     let found = db.find(&Query { search: "CAFE een", ..live(&playlist) }, 0, 10).unwrap();
     assert_eq!(names(&found), ["Café Eén, extra"]);
     assert_eq!(names(&db.find(&Query { group: Some("Buiten"), ..live(&playlist) }, 0, 10).unwrap()), ["Camera"]);
-    assert_eq!(db.groups(playlist.id, Kind::Live).unwrap(), ["Buiten", "Nieuws, sport"]);
+    assert_eq!(db.groups(playlist.id, Kind::Live, None).unwrap(), ["Buiten", "Nieuws, sport"]);
 
     db.set_favorite(1, &found[0].key, true).unwrap();
     db.set_favorite(1, &found[0].key, true).unwrap();
@@ -194,6 +194,27 @@ fn progress_resumes_until_finished() {
     db.save_progress(1, "a", 9900, 10000).unwrap();
     assert_eq!(db.resume_position(1, "a").unwrap(), 0);
     assert_eq!(db.resume_position(2, "a").unwrap(), 0);
+}
+
+#[test]
+fn filters_on_language_also_in_an_older_database() {
+    let mut db = open("language");
+    let item = |name: &str, group: &str| Item { name: name.into(), group: group.into(), url: format!("http://t/{name}"), ..Default::default() };
+    let mut playlist = Playlist::default();
+    db.save_playlist(&mut playlist, &[item("Dune (TR)", "A"), item("Dune (DE)", "B"), item("Heat (TR)", "A"), item("Alien", "B")]).unwrap();
+    let check = |db: &Db| {
+        assert_eq!(db.languages(playlist.id, Kind::Live).unwrap(), ["TR", "DE"]);
+        assert_eq!(names(&db.find(&Query { language: Some("TR"), ..live(&playlist) }, 0, 10).unwrap()), ["Dune (TR)", "Heat (TR)"]);
+        assert_eq!(db.groups(playlist.id, Kind::Live, Some("TR")).unwrap(), ["A"]);
+    };
+    check(&db);
+    drop(db);
+    // As version 0.3.0 left it.
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("language.db");
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch("DROP INDEX item_lang; ALTER TABLE item DROP COLUMN lang;").unwrap();
+    drop(old);
+    check(&Db::open(&path).unwrap());
 }
 
 #[test]

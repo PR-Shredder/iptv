@@ -5,7 +5,7 @@ use crate::player::{self, Outcome, PlayerScreen, clock};
 use crate::vlc::Vlc;
 use crate::update::{self, Update};
 use crate::xtream::{self, Info};
-use crate::{glass, import, platform};
+use crate::{glass, import, language, platform, window};
 use anyhow::Result;
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use eframe::egui::{self, Align, Color32, FontFamily, FontId, Key, Layout, Rect, RichText, Sense, TextStyle, Ui, Vec2, pos2, vec2};
@@ -59,6 +59,17 @@ pub mod icons {
 
 pub fn icon(glyph: &str) -> RichText {
     RichText::new(glyph).family(FontFamily::Name("icons".into()))
+}
+
+/// Two arrows for a row that moves sideways. Returns how far to move it.
+fn arrows(ui: &mut Ui, what: &str) -> f32 {
+    let mut move_by = 0.0;
+    for (glyph, label, side) in [(icons::RIGHT, "Verder", -1.0), (icons::LEFT, "Terug", 1.0)] {
+        if icon_button(ui, glyph, &format!("{label} in {what}")).clicked() {
+            move_by = side * ui.ctx().content_rect().width() * 0.7;
+        }
+    }
+    move_by
 }
 
 /// Without a border; the label is for screen readers and the tooltip.
@@ -117,8 +128,10 @@ struct SearchState {
 struct ListState {
     search: String,
     group: Option<String>,
+    language: Option<String>,
     filter: Filter,
     groups: Vec<String>,
+    languages: Vec<String>,
     items: Vec<Item>,
     /// App::version this was loaded at; 0 means reload.
     loaded: u64,
@@ -526,7 +539,7 @@ impl App {
         let Some(playlist) = &self.playlist else { return Ok(vec![]) };
         let mut rows = vec![];
         for &(title, kind, filter) in wanted {
-            let items = self.db.find(&Query { playlist: playlist.id, profile: self.profile, kind, search, group: None, filter }, 0, ROW)?;
+            let items = self.db.find(&Query { playlist: playlist.id, profile: self.profile, kind, search, group: None, language: None, filter }, 0, ROW)?;
             if !items.is_empty() {
                 rows.push(Row { title, kind, filter, items });
             }
@@ -619,7 +632,7 @@ impl App {
 
     // ---- Screens ----
 
-    fn navigation(&mut self, ui: &mut Ui, wide: bool) {
+    fn navigation(&mut self, ui: &mut Ui, wide: bool, right: f32) {
         if self.detail.is_some() || self.add.is_some() {
             if round_button(ui, icons::BACK, "Terug").clicked() {
                 self.go_back();
@@ -640,6 +653,7 @@ impl App {
             ui.scope_builder(egui::UiBuilder::new().max_rect(pill.shrink(4.0)).layout(Layout::top_down(Align::Min)), |ui| self.tabs(ui, true));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(right);
             let initial = self.profiles.iter().find(|p| p.id == self.profile).and_then(|p| p.name.chars().next()).unwrap_or('?').to_uppercase().to_string();
             let button = egui::Button::new(RichText::new(initial).size(19.0).family(semibold()).color(Color32::WHITE)).fill(BADGE).corner_radius(20.0).min_size(Vec2::splat(40.0));
             let (mut chosen, mut manage) = (None, false);
@@ -812,11 +826,7 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(margin);
                 if ui.available_width() > 420.0 {
-                    for (glyph, label, side) in [(icons::RIGHT, "Verder", -1.0), (icons::LEFT, "Terug", 1.0)] {
-                        if icon_button(ui, glyph, &format!("{label} in {}", row.title)).clicked() {
-                            move_by = side * ui.ctx().content_rect().width() * 0.7;
-                        }
-                    }
+                    move_by = arrows(ui, row.title);
                 }
                 if ui.add(egui::Button::new(RichText::new("Alles").color(ACCENT)).frame(false).min_size(vec2(44.0, 40.0))).clicked() {
                     actions.push(Action::Show(row.kind, row.filter, search.to_owned()));
@@ -893,12 +903,17 @@ impl App {
         let offset = if more { list.items.len() } else { 0 };
         let result = (|| {
             if !more {
-                list.groups = self.db.groups(playlist, kind)?;
+                list.languages = self.db.languages(playlist, kind)?;
+                if list.language.as_ref().is_some_and(|l| !list.languages.contains(l)) {
+                    list.language = None;
+                }
+                list.groups = self.db.groups(playlist, kind, list.language.as_deref())?;
                 if list.group.as_ref().is_some_and(|g| !list.groups.contains(g)) {
                     list.group = None;
                 }
             }
-            let query = Query { playlist, profile: self.profile, kind, search: &list.search, group: list.group.as_deref(), filter: list.filter };
+            let (group, language) = (list.group.as_deref(), list.language.as_deref());
+            let query = Query { playlist, profile: self.profile, kind, search: &list.search, group, language, filter: list.filter };
             self.db.find(&query, offset, PAGE)
         })();
         list.loaded = self.version;
@@ -1007,6 +1022,26 @@ impl App {
             for (filter, label) in [(Filter::All, "Alles"), (Filter::Favorites, "Favorieten"), (Filter::Recent, "Recent")] {
                 changed |= choice(ui, &mut list.filter, filter, label);
             }
+            if list.languages.is_empty() {
+                return;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let width = ui.available_width().min(260.0);
+                let text = match &list.language {
+                    Some(code) if width < 190.0 => code.clone(),
+                    Some(code) => language::label(code),
+                    None if width < 190.0 => "Taal".into(),
+                    None => "Alle talen".into(),
+                };
+                ui.spacing_mut().interact_size.y = 36.0;
+                egui::ComboBox::from_id_salt("language").width(width).height(400.0).truncate().selected_text(text).show_ui(ui, |ui| {
+                    ui.set_min_width(200.0);
+                    changed |= ui.selectable_value(&mut list.language, None, "Alle talen").changed();
+                    for code in &list.languages {
+                        changed |= ui.selectable_value(&mut list.language, Some(code.clone()), language::label(code)).changed();
+                    }
+                });
+            });
         });
         ui.add_space(4.0);
         let mut scroll = egui::ScrollArea::vertical().id_salt(("list", index)).auto_shrink(false);
@@ -1193,20 +1228,35 @@ impl App {
             if seasons.is_empty() {
                 return;
             }
-            egui::ScrollArea::horizontal().id_salt("seasons").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add_space(margin);
-                    for (i, name) in seasons.iter().enumerate() {
-                        let mut current = detail.season;
-                        if choice(ui, &mut current, i, name) {
-                            season = Some(i);
-                        }
-                    }
+            // The mouse wheel moves these two rows sideways; at their end it scrolls the page again.
+            ui.style_mut().always_scroll_the_only_direction = true;
+            let mut move_by = 0.0;
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
+                if wide {
+                    ui.add_space(margin - 12.0);
+                    move_by = arrows(ui, "afleveringen");
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().interact_size.y = 44.0;
+                    egui::ScrollArea::horizontal().id_salt("seasons").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(margin);
+                            for (i, name) in seasons.iter().enumerate() {
+                                let mut current = detail.season;
+                                if choice(ui, &mut current, i, name) {
+                                    season = Some(i);
+                                }
+                            }
+                        });
+                    });
                 });
             });
             ui.add_space(8.0);
             let name = seasons[detail.season.min(seasons.len() - 1)];
-            egui::ScrollArea::horizontal().id_salt(("episodes", name)).auto_shrink([false, true]).show(ui, |ui| {
+            egui::ScrollArea::horizontal().id_salt(("episodes", name)).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+                if move_by != 0.0 {
+                    ui.scroll_with_delta(vec2(move_by, 0.0));
+                }
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     ui.add_space(margin - 6.0);
@@ -1633,7 +1683,11 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND).inner_margin(platform::insets(&ctx))).show(ui, |ui| {
             let area = ui.max_rect();
             let wide = area.width() > 700.0;
-            let (bar_height, margin) = if wide { (78.0, side_margin(area.width())) } else { (56.0, 14.0) };
+            let (row_height, margin) = if wide { (78.0, side_margin(area.width())) } else { (56.0, 14.0) };
+            // The window buttons share the navigation's row, or get their own above it in a narrow window.
+            let framed = window::has_frame(&ctx);
+            let shared = framed && area.width() >= 1080.0;
+            let bar_height = if framed && !shared { row_height + 36.0 } else { row_height };
             let mut actions = vec![];
             // These two draw their picture behind the navigation.
             let full = self.add.is_none() && (self.detail.is_some() || self.tab == Tab::Home);
@@ -1664,8 +1718,11 @@ impl eframe::App for App {
                 let (dark, clear) = (Color32::from_black_alpha(110), Color32::TRANSPARENT);
                 fade(ui.painter(), bar.with_max_y(bar.bottom() + 16.0), [dark, dark, clear, clear]);
             }
-            let inner = egui::UiBuilder::new().max_rect(bar.shrink2(vec2(margin, 0.0))).id_salt("navigation").layout(Layout::left_to_right(Align::Center));
-            ui.scope_builder(inner, |ui| self.navigation(ui, wide));
+            window::drag_area(ui, bar);
+            let row = bar.with_min_y(bar.bottom() - row_height).shrink2(vec2(margin, 0.0));
+            let inner = egui::UiBuilder::new().max_rect(row).id_salt("navigation").layout(Layout::left_to_right(Align::Center));
+            ui.scope_builder(inner, |ui| self.navigation(ui, wide, if shared { window::BUTTONS_WIDTH + 10.0 - margin } else { 0.0 }));
+            window::buttons(ui, area, if shared { row.center().y } else { area.top() + 19.0 });
             if !self.update_hidden && self.add.is_none() && self.detail.is_none() && self.tab != Tab::Manage {
                 let size = vec2((area.width() - 24.0).min(520.0), 56.0);
                 let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 44.0), size);
@@ -1676,6 +1733,7 @@ impl eframe::App for App {
                     self.update_bar(ui, &mut actions);
                 });
             }
+            window::resize_edges(ui, area);
             for action in actions {
                 self.act(action);
                 ui.ctx().request_repaint();

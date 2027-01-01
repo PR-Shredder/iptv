@@ -6,6 +6,7 @@ fn main() -> eframe::Result {
             .with_title("Mijn IPTV")
             .with_app_id("mijn-iptv")
             .with_inner_size([1200.0, 780.0])
+            .with_decorations(false)
             .with_min_inner_size([360.0, 480.0])
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("valid icon")),
         ..Default::default()

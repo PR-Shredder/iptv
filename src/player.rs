@@ -2,7 +2,7 @@
 
 use crate::app::{ACCENT, BADGE, FULL, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
 use crate::db::{Item, Kind, Program, now};
-use crate::{glass, platform};
+use crate::{glass, platform, window};
 use crate::vlc::{Player, State, Vlc};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
@@ -162,6 +162,7 @@ impl PlayerScreen {
         if touch.double_clicked() && !cfg!(target_os = "android") {
             toggle_fullscreen(&ctx);
         }
+        window::drag_area(ui, area.with_max_y(area.top() + 80.0));
         if !shown {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
@@ -188,6 +189,7 @@ impl PlayerScreen {
                 self.controls(ui, area, &mut outcomes, on_now);
             });
         }
+        window::resize_edges(ui, area);
         outcomes
     }
 
@@ -327,9 +329,11 @@ impl PlayerScreen {
         if self.glass_button(ui, area.left_top() + vec2(24.0, 24.0), 48.0, icons::CLOSE, "Sluiten").clicked() {
             outcomes.push(Outcome::Close);
         }
-        if !cfg!(target_os = "android") && self.glass_button(ui, area.right_top() + vec2(-24.0, 24.0), 48.0, icons::EXPAND, "Volledig scherm").clicked() {
+        let beside = if window::has_frame(ui.ctx()) { window::BUTTONS_WIDTH + 8.0 - margin } else { 0.0 };
+        if !cfg!(target_os = "android") && self.glass_button(ui, area.right_top() + vec2(-24.0 - beside, 24.0), 48.0, icons::EXPAND, "Volledig scherm").clicked() {
             toggle_fullscreen(ui.ctx());
         }
+        window::buttons(ui, full, area.top() + 24.0);
 
         let seekable = !self.is_live() && self.length > 0;
         if self.error.is_none() && !self.is_waiting() {

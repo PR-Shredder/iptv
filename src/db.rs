@@ -1,7 +1,8 @@
 //! Datamodel en SQLite-opslag.
 
+use crate::language;
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter, types::Value};
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter, types::Value};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
@@ -86,6 +87,8 @@ pub struct Query<'a> {
     pub kind: Kind,
     pub search: &'a str,
     pub group: Option<&'a str>,
+    /// A code from the language module.
+    pub language: Option<&'a str>,
     pub filter: Filter,
 }
 
@@ -96,7 +99,7 @@ CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY AUTOINCREMENT, name T
 CREATE TABLE IF NOT EXISTS playlist (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, is_xtream INTEGER NOT NULL,
   source TEXT NOT NULL, username TEXT NOT NULL, password TEXT NOT NULL, epg_url TEXT, refreshed INTEGER NOT NULL, epg_refreshed INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS item (id INTEGER PRIMARY KEY, playlist INTEGER NOT NULL, kind INTEGER NOT NULL, key TEXT NOT NULL, name TEXT NOT NULL,
-  search_name TEXT NOT NULL, grp TEXT NOT NULL, logo TEXT, url TEXT NOT NULL, tvg_id TEXT, remote_id TEXT, description TEXT);
+  search_name TEXT NOT NULL, grp TEXT NOT NULL, logo TEXT, url TEXT NOT NULL, tvg_id TEXT, remote_id TEXT, description TEXT, lang TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS item_name ON item (playlist, kind, search_name);
 CREATE INDEX IF NOT EXISTS item_group ON item (playlist, kind, grp);
 CREATE INDEX IF NOT EXISTS item_key ON item (key);
@@ -155,7 +158,29 @@ impl Db {
         db.busy_timeout(Duration::from_secs(30))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.execute_batch(SCHEMA)?;
-        Ok(Self(db))
+        let mut db = Self(db);
+        db.add_languages()?;
+        Ok(db)
+    }
+
+    /// Lists stored before 0.3.1 have no language yet.
+    fn add_languages(&mut self) -> Result<()> {
+        let tx = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let known: bool = tx.query_row("SELECT count(*) FROM pragma_table_info('item') WHERE name='lang'", [], |r| r.get(0))?;
+        if !known {
+            tx.execute("ALTER TABLE item ADD COLUMN lang TEXT NOT NULL DEFAULT ''", [])?;
+            let mut read = tx.prepare("SELECT id, name, grp FROM item")?;
+            let mut write = tx.prepare("UPDATE item SET lang=? WHERE id=?")?;
+            let items: Vec<(i64, String, String)> = read.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect::<rusqlite::Result<_>>()?;
+            for (id, name, group) in items {
+                let lang = language::detect(&name, &group);
+                if !lang.is_empty() {
+                    write.execute(params![lang, id])?;
+                }
+            }
+        }
+        tx.execute("CREATE INDEX IF NOT EXISTS item_lang ON item (playlist, kind, lang)", [])?;
+        Ok(tx.commit()?)
     }
 
     fn list<T>(&self, sql: &str, args: impl rusqlite::Params, read: fn(&Row) -> rusqlite::Result<T>) -> Result<Vec<T>> {
@@ -221,11 +246,12 @@ impl Db {
         tx.execute("DELETE FROM item WHERE playlist=?", [id])?;
         {
             let mut insert = tx.prepare(
-                "INSERT INTO item (playlist, kind, key, name, search_name, grp, logo, url, tvg_id, remote_id, description) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "INSERT INTO item (playlist, kind, key, name, search_name, grp, logo, url, tvg_id, remote_id, description, lang) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             )?;
             for i in items {
                 insert.execute(params![
-                    id, i.kind as i64, make_key(id, i), i.name, normalize(&i.name), i.group, i.logo, i.url, i.tvg_id, i.remote_id, i.description
+                    id, i.kind as i64, make_key(id, i), i.name, normalize(&i.name), i.group, i.logo, i.url, i.tvg_id, i.remote_id, i.description,
+                    language::detect(&i.name, &i.group)
                 ])?;
             }
         }
@@ -262,6 +288,10 @@ impl Db {
             sql += "AND i.grp=? ";
             args.push(group.to_owned().into());
         }
+        if let Some(language) = q.language {
+            sql += "AND i.lang=? ";
+            args.push(language.to_owned().into());
+        }
         let search = normalize(q.search);
         if !search.is_empty() {
             sql += "AND instr(i.search_name, ?)>0 ";
@@ -278,8 +308,22 @@ impl Db {
         self.list(&sql, params_from_iter(args), read_item)
     }
 
-    pub fn groups(&self, playlist: i64, kind: Kind) -> Result<Vec<String>> {
-        self.list("SELECT DISTINCT grp FROM item WHERE playlist=? AND kind=? AND grp<>'' ORDER BY grp", params![playlist, kind as i64], |r| r.get(0))
+    /// The categories, with a language only those that have something in it.
+    pub fn groups(&self, playlist: i64, kind: Kind, language: Option<&str>) -> Result<Vec<String>> {
+        self.list(
+            "SELECT DISTINCT grp FROM item WHERE playlist=?1 AND kind=?2 AND grp<>'' AND (?3 IS NULL OR lang=?3) ORDER BY grp",
+            params![playlist, kind as i64, language],
+            |r| r.get(0),
+        )
+    }
+
+    /// The codes of the languages in this list, the most common first.
+    pub fn languages(&self, playlist: i64, kind: Kind) -> Result<Vec<String>> {
+        self.list(
+            "SELECT lang FROM item WHERE playlist=? AND kind=? AND lang<>'' GROUP BY lang ORDER BY count(*) DESC, lang",
+            params![playlist, kind as i64],
+            |r| r.get(0),
+        )
     }
 
     /// Live channels that have at least one programme in the guide.
