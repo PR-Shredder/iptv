@@ -1,0 +1,17 @@
+[Unit]
+Description=PulseTv in the browser
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/opt/pulsetv-web/pulsetv-web
+Environment=PULSETV_CODE_SHA256=@CODE@
+User=nobody
+Group=nogroup
+NoNewPrivileges=yes
+MemoryMax=280M
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

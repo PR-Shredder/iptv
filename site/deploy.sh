@@ -1,23 +1,61 @@
 #!/usr/bin/env bash
-# Draait bij Daylit na een levering van t.PulseTv; zie deliver.sh.
+# Draait als root bij Daylit na een levering, op Test en na de knop ook op Productie; zie deliver.sh.
 set -euo pipefail
 W=${W:-/var/www/site}
-# The live site is for the normal PulseTv: the button changes nothing there.
-[ "${DAYLIT_STAGE:-}" = test ] || { echo "t.PulseTv is only for Test, nothing changed"; exit 0; }
 [ -d "$W" ] || { echo "no $W in this container"; exit 1; }
 owner=$(stat -c %U:%G "$W")
-version=$(cat site/version.txt)
 previous=$(cat "$W/version.txt" 2>/dev/null || true)
+if [ "${DAYLIT_STAGE:-}" = test ]; then
+  rm -f site/live.html
+  version=$(cat site/version.txt)
+else
+  # t.PulseTv is only for Test. The downloads of the normal version stay as they are; only the page is new.
+  [ -n "$previous" ] || { echo "no version.txt on the live site"; exit 1; }
+  version=$previous
+  rm -rf site/download site/version.txt
+  sed "s/@VERSION@/$version/g" site/live.html > site/index.html
+  rm site/live.html
+  # Recording came in 0.8.
+  [[ $version != 0.7.* ]] || sed -i '/Records live TV/d' site/index.html
+fi
+
+# The web version: its server listens on this machine only, nginx passes /api/ on to it.
+if [ -z "${DRY_RUN:-}" ]; then
+  install -D -m 755 web/pulsetv-web /opt/pulsetv-web/pulsetv-web.new
+  mv /opt/pulsetv-web/pulsetv-web.new /opt/pulsetv-web/pulsetv-web
+  install -m 644 web/pulsetv-web.service /etc/systemd/system/pulsetv-web.service
+  install -m 644 web/nginx.conf /etc/nginx/pulsetv-web.inc
+  conf=$(readlink -f /etc/nginx/sites-available/site.conf)
+  if ! grep -q pulsetv-web.inc "$conf"; then
+    cp "$conf" /tmp/site.conf.old
+    sed -i '0,/^\s*location \/ {/s||include /etc/nginx/pulsetv-web.inc;\n&|' "$conf"
+    nginx -t 2>/tmp/nginx.txt && grep -q pulsetv-web.inc "$conf" || { cp /tmp/site.conf.old "$conf"; echo "nginx refused: $(tail -c 250 /tmp/nginx.txt)"; exit 1; }
+  fi
+  systemctl daemon-reload
+  systemctl enable -q pulsetv-web
+  systemctl restart pulsetv-web
+  nginx -t 2>/tmp/nginx.txt || { echo "nginx refused: $(tail -c 250 /tmp/nginx.txt)"; exit 1; }
+  systemctl reload nginx
+  for _ in 1 2 3 4 5; do
+    sleep 1
+    answer=$(curl -s -o /dev/null -w '%{http_code}' -d '{}' http://127.0.0.1:8095/api/check || true)
+    [ "$answer" != 401 ] || break
+  done
+  [ "$answer" = 401 ] || { echo "web server answers $answer: $(journalctl -u pulsetv-web -n 4 -o cat | tr '\n' ' ' | tail -c 250)"; exit 1; }
+fi
+
 # The version last, as from then on the app offers the update.
 find site -type f ! -name version.txt | while read -r file; do install -D -m 644 "$file" "$W/${file#site/}"; done
-install -m 644 site/version.txt "$W/version.txt"
+[ ! -f site/version.txt ] || install -m 644 site/version.txt "$W/version.txt"
 # Whoever is still downloading the previous version can finish.
-for dir in "$W"/download/*/; do
-  name=$(basename "$dir")
-  [[ $name =~ ^[0-9.]+$ && $name != "$version" && $name != "$previous" ]] || continue
-  rm -rf "$dir"
-  echo "removed $name"
-done
+if [ "${DAYLIT_STAGE:-}" = test ]; then
+  for dir in "$W"/download/*/; do
+    name=$(basename "$dir")
+    [[ $name =~ ^[0-9.]+$ && $name != "$version" && $name != "$previous" ]] || continue
+    rm -rf "$dir"
+    echo "removed $name"
+  done
+fi
 chown -R "$owner" "$W"
 find "$W" -type d -exec chmod 755 {} +
-echo "t.PulseTv $version in place"
+echo "PulseTv $version in place"

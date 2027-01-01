@@ -1,0 +1,20 @@
+[package]
+name = "pulsetv-web"
+version = "0.1.0"
+edition = "2024"
+description = "Webversie van PulseTv: leest de lijst en geeft de video door"
+
+# Apart van de app, zodat die er geen afhankelijkheden bij krijgt.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+mijn-iptv = { path = ".." }
+serde_json = "1"
+sha2 = "0.10"
+tiny_http = "0.12"
+ureq = "3"
+url = "2"
+
+[profile.release]
+strip = true

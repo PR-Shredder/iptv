@@ -5,25 +5,27 @@ use crate::{m3u, xmltv, xtream};
 use anyhow::{Result, bail};
 use flate2::bufread::MultiGzDecoder;
 use std::io::{BufRead, BufReader};
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
+/// The web version sets its own, which refuses addresses inside the server's network.
+pub static HTTP: OnceLock<ureq::Agent> = OnceLock::new();
+
+pub fn config() -> ureq::config::Config {
     ureq::Agent::config_builder()
         .user_agent(concat!("PulseTv/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .build()
-        .into()
-});
+}
 
 /// Opens an address; a .gz body is unpacked, because guides are often served that way without a Content-Encoding header.
 pub fn fetch(url: &str) -> Result<Box<dyn BufRead>> {
-    let response = HTTP.get(url).call().map_err(describe)?;
+    let response = HTTP.get_or_init(|| config().into()).get(url).call().map_err(describe)?;
     unpack(BufReader::new(response.into_body().into_reader()))
 }
 
-fn unpack(mut reader: impl BufRead + 'static) -> Result<Box<dyn BufRead>> {
+pub fn unpack(mut reader: impl BufRead + 'static) -> Result<Box<dyn BufRead>> {
     let gzip = reader.fill_buf()?.starts_with(&[0x1f, 0x8b]);
     Ok(if gzip { Box::new(BufReader::new(MultiGzDecoder::new(reader))) } else { Box::new(reader) })
 }

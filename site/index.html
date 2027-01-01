@@ -19,14 +19,21 @@ a:focus-visible { outline: 3px solid #ff3b30; outline-offset: 3px; }
 .name img { width: 44px; height: 44px; border-radius: 11px; }
 h1 { font-size: clamp(36px, 5.6vw, 64px); line-height: 1.08; letter-spacing: -0.025em; font-weight: 600; max-width: 13em; text-wrap: balance; }
 .lead { color: #b4b4ba; max-width: 24em; font-size: 18px; }
-.app { display: block; width: 100%; height: auto; border-radius: 18px; }
+.slides { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: none; border-radius: 18px; background: #161618; }
+.slides::-webkit-scrollbar { display: none; }
+.slides img { flex: 0 0 100%; width: 100%; height: auto; scroll-snap-align: start; display: block; }
+.picks { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; padding-top: 18px; }
+.picks button { border: 0; border-radius: 99px; padding: 8px 18px; background: none; color: #b4b4ba; font: 600 15px/1.4 "Open Sans", sans-serif; cursor: pointer; }
+.picks button:hover { color: #f5f5f7; }
+.picks button[aria-current] { background: #f5f5f7; color: #000; }
+.picks button:focus-visible { outline: 3px solid #ff3b30; outline-offset: 2px; }
 h2 { font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; }
-.get { display: grid; grid-template-columns: repeat(3, 1fr); margin: 40px 0 88px; border-radius: 18px; overflow: hidden; background: #161618; }
+.get { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin: 40px 0 88px; border-radius: 18px; overflow: hidden; background: #161618; }
 .get a { padding: 24px 28px; text-decoration: none; transition: background .15s; }
 .get a + a { border-left: 1px solid #000; }
 .get a:hover { background: #ff3b30; color: #000; }
 .get a:hover span { color: #000; }
-.get strong { display: block; font-size: 22px; font-weight: 600; }
+.get strong { display: block; font-size: 20px; font-weight: 600; }
 .get span { color: #b4b4ba; font-size: 15px; }
 .what { display: grid; grid-template-columns: 5fr 7fr; gap: 24px 64px; padding-bottom: 88px; }
 dl { display: grid; gap: 22px; }
@@ -41,7 +48,9 @@ footer p { max-width: 44em; }
   .top { padding-top: 32px; }
   .get { grid-template-columns: 1fr; margin-bottom: 64px; }
   .get a + a { border-left: 0; border-top: 1px solid #000; }
-  .app { border-radius: 12px; }
+  .slides { border-radius: 12px; }
+  .picks { gap: 2px; }
+  .picks button { padding: 8px 12px; }
 }
 @media (prefers-reduced-motion: reduce) { .get a { transition: none; } }
 </style>
@@ -53,11 +62,21 @@ footer p { max-width: 44em; }
     <h1>Your playlist, with a player that keeps up</h1>
     <p class="lead">Live TV, movies and shows from your own IPTV playlist, on your computer, phone and tablet.</p>
   </header>
-  <img class="app" src="app.jpg" width="2560" height="1600" alt="The PulseTv home screen with a large movie picture, a Continue watching button and recently watched movies">
+  <section id="tour" aria-label="Pictures of PulseTv">
+   <div class="slides" tabindex="0">
+    <img src="slide-home.jpg" width="1920" height="1200" alt="The home screen with a large movie picture and a Continue watching button">
+    <img src="slide-show.jpg" width="1920" height="1200" alt="A show with its seasons and episodes" loading="lazy">
+    <img src="slide-player.jpg" width="1920" height="1200" alt="A movie playing, with round glass buttons on the picture" loading="lazy">
+    <img src="slide-live.jpg" width="1920" height="1200" alt="Channels on the left, the live picture and what is on next on the right" loading="lazy">
+    <img src="slide-guide.jpg" width="1920" height="1200" alt="The TV guide with the programmes of every channel" loading="lazy">
+   </div>
+   <div class="picks"><button aria-current="true">For You</button><button>Shows</button><button>Player</button><button>Live</button><button>Guide</button><button id="pause" aria-label="Stop changing pictures">Pause</button></div>
+  </section>
   <nav class="get" aria-label="Download">
     <a href="download/@VERSION@/PulseTv-setup.exe"><strong>Download for Windows</strong><span>Windows 10 and 11, 64-bit</span></a>
     <a href="download/@VERSION@/PulseTv-macos.zip"><strong>Download for Mac</strong><span>Apple chip and Intel</span></a>
     <a href="download/@VERSION@/PulseTv-android.apk"><strong>Download for Android</strong><span>Android 8 and newer</span></a>
+    <a href="web/"><strong>Watch in your browser</strong><span>Needs an access code</span></a>
   </nav>
   <section class="what">
     <h2>What it does</h2>
@@ -79,6 +98,28 @@ footer p { max-width: 44em; }
 </main>
 <footer>
   <p>PulseTv is only a player. It comes without channels, movies or subscriptions.</p>
+  <p>The pictures show scenes, cropped and with made-up titles, from Sintel and Tears of Steel. (CC) Blender Foundation, <a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>.</p>
 </footer>
+<script>
+// The pictures change by themselves until the visitor takes over.
+const slides = document.querySelector(".slides"), picks = [...document.querySelectorAll(".picks button:not(#pause)")], pause = document.querySelector("#pause");
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let now = 0, timer = 0;
+const go = (n) => slides.scrollTo({ left: n * slides.clientWidth, behavior: still ? "auto" : "smooth" });
+function auto(on) {
+  clearInterval(timer);
+  timer = on && setInterval(() => document.hidden || go((now + 1) % picks.length), 5000);
+  pause.textContent = on ? "Pause" : "Play";
+  pause.setAttribute("aria-label", on ? "Stop changing pictures" : "Change pictures by themselves");
+}
+slides.addEventListener("scroll", () => {
+  now = Math.round(slides.scrollLeft / slides.clientWidth);
+  picks.forEach((pick, n) => n === now ? pick.setAttribute("aria-current", "true") : pick.removeAttribute("aria-current"));
+}, { passive: true });
+picks.forEach((pick, n) => pick.onclick = () => { auto(false); go(n); });
+for (const event of ["pointerdown", "wheel", "keydown"]) slides.addEventListener(event, () => auto(false), { passive: true });
+pause.onclick = () => auto(!timer);
+auto(!still);
+</script>
 </body>
 </html>
