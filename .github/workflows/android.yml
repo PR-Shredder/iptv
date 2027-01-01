@@ -14,7 +14,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android
+      - run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android armv7-linux-androideabi
       - name: Build
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -25,7 +25,7 @@ jobs:
             export MIJN_IPTV_KEYSTORE="$RUNNER_TEMP/release.keystore"
             echo "$KEYSTORE" | base64 -d > "$MIJN_IPTV_KEYSTORE"
           fi
-          android/build.sh
+          android/build.sh aarch64 armv7
           if [ -n "$KEYSTORE" ]; then
             "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs target/mijn-iptv.apk | grep -F "$CERTIFICATE"
           else

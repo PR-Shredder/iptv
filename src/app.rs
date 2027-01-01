@@ -45,6 +45,7 @@ fn weekday(day: NaiveDate) -> &'static str {
 
 /// Glyphs from Font Awesome Free (OFL 1.1).
 pub mod icons {
+    pub const HOME: &str = "\u{f015}";
     pub const TV: &str = "\u{f26c}";
     pub const FILM: &str = "\u{f008}";
     pub const SERIES: &str = "\u{e131}";
@@ -115,13 +116,16 @@ enum Tab {
 const SELF_UPDATING: bool = cfg!(not(any(target_os = "android", target_os = "macos")));
 
 /// With the English and the Dutch name.
-const TABS: [(Tab, &str, &str); 5] = [
-    (Tab::Home, "For You", "Voor jou"),
-    (Tab::List(Kind::Movie), "Movies", "Films"),
-    (Tab::List(Kind::Series), "Shows", "Series"),
-    (Tab::List(Kind::Live), "Live", "Live"),
-    (Tab::Guide, "Guide", "Gids"),
+const TABS: [(Tab, &str, &str, &str); 5] = [
+    (Tab::Home, "For You", "Voor jou", icons::HOME),
+    (Tab::List(Kind::Movie), "Movies", "Films", icons::FILM),
+    (Tab::List(Kind::Series), "Shows", "Series", icons::SERIES),
+    (Tab::List(Kind::Live), "Live", "Live", icons::TV),
+    (Tab::Guide, "Guide", "Gids", icons::CALENDAR),
 ];
+/// Height of the floating tabs at the bottom of a phone, and of the room they take.
+const BOTTOM_BAR: f32 = 64.0;
+const BOTTOM_ROOM: f32 = BOTTOM_BAR + 18.0;
 
 /// A titled row of cards that scrolls sideways.
 struct Row {
@@ -133,6 +137,8 @@ struct Row {
 
 #[derive(Default)]
 struct HomeState {
+    /// The name of the app would lie over other text.
+    scrolled: bool,
     rows: Vec<Row>,
     hero: Option<Detail>,
     loaded: u64,
@@ -879,9 +885,20 @@ impl App {
                 ui.add_space(6.0);
                 ui.label(RichText::new(format!("{day} {} {}, {}", now.day(), t!(MONTHS, MONTHS_DUTCH)[now.month0() as usize], now.format("%H:%M"))).size(14.0).color(MUTED));
             }
-            let pill = Rect::from_center_size(ui.max_rect().center(), vec2(444.0, 46.0));
+            // In the middle, or left of that on a small tablet to leave room for the buttons on the right.
+            let middle = ui.max_rect().center();
+            let pill = Rect::from_center_size(pos2(middle.x.min(ui.max_rect().right() - right - 152.0 - 222.0), middle.y), vec2(444.0, 46.0));
             ui.painter().add(glass::shape(pill, 23.0, glass_tint(), 1.0));
-            ui.scope_builder(egui::UiBuilder::new().max_rect(pill.shrink(4.0)).layout(Layout::top_down(Align::Min)), |ui| self.tabs(ui, true));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(pill.shrink(4.0)).layout(Layout::top_down(Align::Min)), |ui| self.tabs(ui));
+        } else {
+            let name = TABS.iter().find(|t| t.0 == self.tab && t.0 != Tab::Home).map(|t| t!(t.1, t.2));
+            let name = name.unwrap_or(match self.tab {
+                Tab::Search => t!("Search", "Zoeken"),
+                Tab::Manage => t!("Settings", "Beheer"),
+                _ if self.home.scrolled => "",
+                _ => "PulseTv",
+            });
+            ui.label(RichText::new(name).size(25.0).family(semibold()));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(right);
@@ -918,39 +935,25 @@ impl App {
                     self.go_to(tab);
                 }
             }
-            if !wide {
-                let rect = Rect::from_center_size(ui.available_rect_before_wrap().center(), vec2(ui.available_width(), 44.0));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min)), |ui| {
-                    egui::ScrollArea::horizontal().id_salt("tabs").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| self.tabs(ui, false));
-                });
-            }
         });
     }
 
-    fn tabs(&mut self, ui: &mut Ui, pill: bool) {
+    fn tabs(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (tab, english, dutch) in TABS {
+            for (tab, english, dutch, _) in TABS {
                 let label = t!(english, dutch);
                 let selected = self.tab == tab;
-                let font = FontId::new(15.0, semibold());
-                let width = if pill { 436.0 / TABS.len() as f32 } else { ui.painter().layout_no_wrap(label.into(), font.clone(), TEXT).size().x + 10.0 };
-                let (rect, response) = ui.allocate_exact_size(vec2(width, if pill { 38.0 } else { 44.0 }), Sense::click());
+                let (rect, response) = ui.allocate_exact_size(vec2(436.0 / TABS.len() as f32, 38.0), Sense::click());
                 response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
-                let color = match selected {
-                    true if pill => Color32::BLACK,
-                    false if !response.hovered() => MUTED,
-                    _ => TEXT,
-                };
-                if selected && pill {
+                if selected {
                     ui.painter().rect_filled(rect, 19.0, TEXT);
-                } else if selected {
-                    ui.painter().rect_filled(Rect::from_center_size(rect.center_bottom() - vec2(0.0, 3.0), vec2(width - 10.0, 3.0)), 1.5, ACCENT);
                 }
                 if response.has_focus() {
                     ui.painter().rect_stroke(rect, 19.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 }
-                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, font, color);
+                let color = if selected { Color32::BLACK } else if response.hovered() { TEXT } else { MUTED };
+                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::new(15.0, semibold()), color);
                 if response.clicked() {
                     self.go_to(tab);
                 }
@@ -958,7 +961,33 @@ impl App {
         });
     }
 
-    fn home_screen(&mut self, ui: &mut Ui, top: f32, actions: &mut Vec<Action>) {
+    /// The tabs of a phone, within reach of a thumb.
+    fn bottom_bar(&mut self, ui: &mut Ui, bar: Rect) {
+        // Nothing below it may react to a tap next to a tab.
+        ui.interact(bar, ui.scope_id().with("bottom bar"), Sense::click_and_drag());
+        let round = BOTTOM_BAR / 2.0;
+        ui.painter().add(glass::shape(bar, round, glass_tint(), 1.0));
+        let inner = bar.shrink(5.0);
+        let width = inner.width() / TABS.len() as f32;
+        for (i, (tab, english, dutch, glyph)) in TABS.into_iter().enumerate() {
+            let (label, selected) = (t!(english, dutch), self.tab == tab);
+            let rect = Rect::from_min_size(inner.min + vec2(i as f32 * width, 0.0), vec2(width, inner.height()));
+            let response = ui.interact(rect, ui.scope_id().with(("bottom tab", i)), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
+            if selected {
+                ui.painter().rect_filled(rect, round - 5.0, Color32::from_white_alpha(28));
+            }
+            focus_ring(ui, &response);
+            let color = if selected { ACCENT } else { MUTED };
+            ui.painter().text(rect.center_top() + vec2(0.0, 19.0), egui::Align2::CENTER_CENTER, glyph, glyph_font(20.0), color);
+            ui.painter().text(rect.center_top() + vec2(0.0, 41.0), egui::Align2::CENTER_CENTER, label, FontId::new(12.5, semibold()), if selected { TEXT } else { MUTED });
+            if response.clicked() {
+                self.go_to(tab);
+            }
+        }
+    }
+
+    fn home_screen(&mut self, ui: &mut Ui, top: f32, bottom: f32, actions: &mut Vec<Action>) {
         if self.home.loaded != self.version {
             self.home.loaded = self.version;
             use Filter::{All, Favorites, Recent};
@@ -1010,9 +1039,9 @@ impl App {
             return;
         }
         let margin = side_margin(area.width());
-        egui::ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
+        let output = egui::ScrollArea::vertical().id_salt("home").auto_shrink(false).show(ui, |ui| {
             if let Some(hero) = &self.home.hero {
-                let height = if area.width() > 700.0 { (area.height() * 0.84).clamp(400.0, 900.0) } else { (area.width() * 1.25).min(area.height() * 0.74) };
+                let height = if area.width() > 700.0 { (area.height() * 0.84).clamp(area.height().min(400.0), 900.0) } else { (area.width() * 1.25).min(area.height() * 0.74) };
                 let (rect, _) = ui.allocate_exact_size(vec2(area.width(), height), Sense::hover());
                 backdrop(ui, rect, hero);
                 let text = rect.shrink2(vec2(margin, 20.0));
@@ -1057,8 +1086,9 @@ impl App {
             for (i, row) in self.home.rows.iter().enumerate() {
                 self.row(ui, ("home", i), row, margin, "", actions);
             }
-            ui.add_space(40.0);
+            ui.add_space(bottom + 40.0);
         });
+        self.home.scrolled = output.state.clamped_offset().y > 24.0;
     }
 
     /// Only the cards in view load their pictures.
@@ -1301,14 +1331,18 @@ impl App {
 
         let list = &self.lists[index];
         let width = ui.available_width();
-        let (columns, height) = if kind == Kind::Live { (1, 88.0) } else { (((width / 170.0) as usize).max(2), 290.0) };
-        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let gap = if kind == Kind::Live { 8.0 } else { 0.0 };
+        let columns = (width / if kind == Kind::Live { 340.0 } else if width < 560.0 { 125.0 } else { 170.0 }).max(1.0).floor();
+        let cell = (width - gap * (columns - 1.0)) / columns;
+        // A poster is one and a half times as high as it is wide, with two lines of text below it.
+        let (columns, height) = (columns as usize, if kind == Kind::Live { 88.0 } else { (cell - 12.0) * 1.5 + 56.0 });
+        ui.spacing_mut().item_spacing = vec2(gap, 0.0);
         let mut need_more = false;
         scroll.show_rows(ui, height, list.items.len().div_ceil(columns), |ui, rows| {
             need_more = rows.end * columns + PAGE / 4 > list.items.len() && !list.at_end;
             for row in rows {
                 ui.horizontal(|ui| {
-                    let cell = vec2(ui.available_width() / columns as f32, height);
+                    let cell = vec2(cell, height);
                     for item in list.items.iter().skip(row * columns).take(columns) {
                         if kind == Kind::Live {
                             self.channel_row(ui, cell, item, actions);
@@ -1394,7 +1428,7 @@ impl App {
         let text = Rect::from_min_max(pos2(rect.left() + 8.0, rect.bottom() - 42.0), pos2(rect.right() - 8.0, rect.bottom()));
         let galley = ui.painter().layout_job(text_job(&item.name, FontId::proportional(14.0), TEXT, text.width(), 2));
         ui.painter().galley(text.min, galley, TEXT);
-        if response.hovered() || self.favorites.contains(&item.key) || cfg!(target_os = "android") {
+        if response.hovered() || self.favorites.contains(&item.key) {
             let star = Rect::from_min_size(pos2(image.right() - 46.0, image.top() + 2.0), Vec2::splat(44.0));
             ui.painter().circle_filled(star.center(), 18.0, Color32::from_black_alpha(150));
             self.star(ui, star, &item.key, actions);
@@ -1415,7 +1449,7 @@ impl App {
         }
     }
 
-    fn detail_screen(&self, ui: &mut Ui, detail: &Detail, actions: &mut Vec<Action>) -> Option<usize> {
+    fn detail_screen(&self, ui: &mut Ui, detail: &Detail, bottom: f32, actions: &mut Vec<Action>) -> Option<usize> {
         let (item, area) = (&detail.item, ui.max_rect());
         let (wide, margin) = (area.width() > 700.0, side_margin(area.width()));
         let mut season = None;
@@ -1426,7 +1460,7 @@ impl App {
         }
         let shade = ui.painter().add(egui::Shape::Noop);
         let scrolled = egui::ScrollArea::vertical().id_salt(&item.key).auto_shrink(false).show(ui, |ui| {
-            let height = if wide { (area.height() * if item.url.is_empty() { 0.54 } else { 0.66 }).clamp(360.0, 620.0) } else { (area.width() * 1.05).min(area.height() * 0.6) };
+            let height = if wide { (area.height() * if item.url.is_empty() { 0.54 } else { 0.66 }).clamp(area.height().min(360.0), 620.0) } else { (area.width() * 1.05).min(area.height() * 0.6) };
             let (rect, _) = ui.allocate_exact_size(vec2(area.width(), height), Sense::hover());
             if !wide {
                 backdrop(ui, rect, detail);
@@ -1533,7 +1567,7 @@ impl App {
                     ui.add_space(margin);
                 });
             });
-            ui.add_space(30.0);
+            ui.add_space(bottom + 30.0);
         });
         if wide {
             let alpha = (scrolled.state.clamped_offset().y * 0.8).min(190.0) as u8;
@@ -1911,8 +1945,7 @@ impl App {
                     Err(error) => form.error = Some(error.to_string()),
                 }
             }
-            // Room to scroll the last fields above an on-screen keyboard.
-            ui.add_space(if cfg!(target_os = "android") { 320.0 } else { 24.0 });
+            ui.add_space(24.0);
         });
     }
 
@@ -1983,6 +2016,7 @@ impl eframe::App for App {
         if self.docked && !is_wide(&ctx) {
             self.docked = false;
         }
+        platform::immersive(self.player.is_some() && !self.docked);
         if let Some(player) = self.player.as_mut().filter(|_| !self.docked) {
             let Some(vlc) = &self.vlc else { return };
             let on_now = player.item().tvg_id.as_ref().and_then(|id| self.on_now.get(&id.to_ascii_lowercase()));
@@ -1997,30 +2031,41 @@ impl eframe::App for App {
             self.go_back();
         }
 
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND).inner_margin(platform::insets(&ctx))).show(ui, |ui| {
-            let area = ui.max_rect();
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND)).show(ui, |ui| {
+            let (screen, taken) = (ui.max_rect(), platform::insets(&ctx));
+            let mut area = screen - taken;
             let wide = area.width() > 700.0;
             let (row_height, margin) = if wide { (78.0, side_margin(area.width())) } else { (56.0, 14.0) };
             // The window buttons share the navigation's row, or get their own above it in a narrow window.
             let framed = window::has_frame(&ctx);
             let shared = framed && area.width() >= 1080.0;
-            let bar_height = if framed && !shared { row_height + 36.0 } else { row_height };
+            let mut bar_height = if framed && !shared { row_height + 36.0 } else { row_height };
             let mut actions = vec![];
+            // Not above the keyboard.
+            let tabs = !wide && self.detail.is_none() && self.add.is_none() && taken.bottom < 150.0;
+            let bottom = if tabs { BOTTOM_ROOM } else { 0.0 };
             // These two draw their picture behind the navigation.
             let full = self.add.is_none() && (self.detail.is_some() || self.tab == Tab::Home);
-            let content = if full { area } else { Rect::from_min_max(area.min + vec2(margin, bar_height), area.max - vec2(margin, 0.0)) };
+            let content = if full {
+                // Their picture also lies behind the clock, and the last rows behind the tabs.
+                area.min.y = screen.top();
+                bar_height += taken.top;
+                area.with_max_y(screen.bottom())
+            } else {
+                Rect::from_min_max(area.min + vec2(margin, bar_height), area.max - vec2(margin, bottom))
+            };
             ui.scope_builder(egui::UiBuilder::new().max_rect(content).id_salt("content"), |ui| {
                 if self.add.is_some() {
                     self.add_screen(ui, &mut actions);
                 } else if let Some(mut detail) = self.detail.take() {
-                    if let Some(season) = self.detail_screen(ui, &detail, &mut actions) {
+                    if let Some(season) = self.detail_screen(ui, &detail, taken.bottom, &mut actions) {
                         detail.season = season;
                     }
                     self.detail = Some(detail);
                 } else {
                     match self.tab {
-                        Tab::Home => self.home_screen(ui, bar_height, &mut actions),
-                        Tab::List(Kind::Live) if wide => self.live_screen(ui, &mut actions),
+                        Tab::Home => self.home_screen(ui, bar_height, bottom + taken.bottom, &mut actions),
+                        Tab::List(Kind::Live) if wide && is_wide(&ctx) => self.live_screen(ui, &mut actions),
                         Tab::List(kind) => self.list_screen(ui, kind, &mut actions),
                         Tab::Guide => self.guide_screen(ui, &mut actions),
                         Tab::Search => self.search_screen(ui, &mut actions),
@@ -2029,10 +2074,8 @@ impl eframe::App for App {
                 }
             });
             let bar = area.with_max_y(area.top() + bar_height);
-            if full && !wide && self.detail.is_none() && self.add.is_none() {
-                ui.painter().add(glass::shape(bar, 0.0, glass_tint(), 1.0));
-            } else if full {
-                let (dark, clear) = (Color32::from_black_alpha(110), Color32::TRANSPARENT);
+            if full {
+                let (dark, clear) = (Color32::from_black_alpha(if wide { 110 } else { 200 }), Color32::TRANSPARENT);
                 fade(ui.painter(), bar.with_max_y(bar.bottom() + 16.0), [dark, dark, clear, clear]);
             }
             window::drag_area(ui, bar);
@@ -2040,9 +2083,13 @@ impl eframe::App for App {
             let inner = egui::UiBuilder::new().max_rect(row).id_salt("navigation").layout(Layout::left_to_right(Align::Center));
             ui.scope_builder(inner, |ui| self.navigation(ui, wide, if shared { window::BUTTONS_WIDTH + 10.0 - margin } else { 0.0 }));
             window::buttons(ui, area, if shared { row.center().y } else { area.top() + 19.0 });
+            if tabs {
+                let bar = Rect::from_center_size(pos2(area.center().x, area.bottom() - 8.0 - BOTTOM_BAR / 2.0), vec2((area.width() - 24.0).min(480.0), BOTTOM_BAR));
+                self.bottom_bar(ui, bar);
+            }
             if !self.update_hidden && self.add.is_none() && self.detail.is_none() && self.tab != Tab::Manage {
                 let size = vec2((area.width() - 24.0).min(520.0), 56.0);
-                let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - 44.0), size);
+                let rect = Rect::from_center_size(pos2(area.center().x, area.bottom() - bottom - 44.0), size);
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt("update"), |ui| {
                     if matches!(self.update, UpdateState::Available(_)) {
                         ui.painter().add(glass::shape(rect, 16.0, glass_tint(), 1.0));
@@ -2292,7 +2339,8 @@ pub fn time_of(t: i64) -> String {
 }
 
 fn is_wide(ctx: &egui::Context) -> bool {
-    ctx.content_rect().width() > 700.0
+    // A phone on its side is wide, but not high enough to show something next to the video.
+    ctx.content_rect().width() > 700.0 && ctx.content_rect().height() > 480.0
 }
 
 fn side_margin(width: f32) -> f32 {

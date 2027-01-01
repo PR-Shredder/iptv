@@ -23,6 +23,9 @@ pub struct PlayerScreen {
     /// Slider value while dragging.
     dragging: Option<i64>,
     controls_until: Instant,
+    /// Hidden with a tap, so they stay away while paused too.
+    hidden: bool,
+    taps: Taps,
     saved: Instant,
     has_played: bool,
     paused: bool,
@@ -107,6 +110,8 @@ impl PlayerScreen {
             length: 0,
             dragging: None,
             controls_until: now + Duration::from_secs(4),
+            hidden: false,
+            taps: Taps::default(),
             saved: now,
             has_played: false,
             paused: false,
@@ -183,6 +188,7 @@ impl PlayerScreen {
     }
 
     pub fn show_controls(&mut self) {
+        self.hidden = false;
         self.controls_until = Instant::now() + Duration::from_secs(4);
     }
 
@@ -241,15 +247,20 @@ impl PlayerScreen {
             let pressed = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { .. });
             i.pointer.is_moving() || i.events.iter().any(pressed)
         });
+        // A finger on the buttons keeps them in view; a tap beside them is handled below.
+        let visible = Instant::now() < self.controls_until;
+        let active = active && (!TOUCH || visible || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { .. }))));
         let in_menu = egui::Popup::is_any_open(&ctx);
-        if active || in_menu || self.paused || self.dragging.is_some() || self.error.is_some() {
+        if active || in_menu || (self.paused && !self.hidden) || self.dragging.is_some() || self.error.is_some() {
             self.show_controls();
         }
-        let shown = Instant::now() < self.controls_until;
         let touch = ui.interact(area, ui.scope_id().with("video"), Sense::click());
-        if touch.double_clicked() && !cfg!(target_os = "android") {
+        if TOUCH {
+            self.tap(&ctx, touch.interact_pointer_pos().filter(|_| touch.clicked()).map(|at| (at.x - area.left()) / area.width()));
+        } else if touch.double_clicked() {
             toggle_fullscreen(&ctx);
         }
+        let shown = Instant::now() < self.controls_until;
         window::drag_area(ui, area.with_max_y(area.top() + 80.0));
         if !shown {
             ctx.set_cursor_icon(egui::CursorIcon::None);
@@ -286,8 +297,50 @@ impl PlayerScreen {
             panel(ui, rect, 24.0);
             ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::new(17.0, semibold()), Color32::WHITE);
         }
+        if let Some((side, seconds)) = self.taps.jumped(Instant::now()) {
+            let center = pos2(area.center().x + side as f32 * area.width() * 0.33, area.center().y);
+            let rect = Rect::from_center_size(center, vec2(150.0, 48.0));
+            panel(ui, rect, 24.0);
+            let sign = if side < 0 { "-" } else { "+" };
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, tf!("{}{} seconds", "{}{} seconden", sign, seconds), FontId::new(17.0, semibold()), Color32::WHITE);
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
         window::resize_edges(ui, area);
         outcomes
+    }
+
+    /// One tap shows or hides the buttons; tapping the left or right side twice or more jumps.
+    fn tap(&mut self, ctx: &egui::Context, at: Option<f32>) {
+        let now = Instant::now();
+        if let Some(x) = at {
+            let can_jump = self.length > 0 && !self.is_live() && self.error.is_none();
+            let side = if !can_jump { 0 } else if x < 0.35 { -1 } else if x > 0.65 { 1 } else { 0 };
+            if self.taps.add(side, now) {
+                self.seek(self.position + side as i64 * 10_000);
+                self.hide_controls();
+            } else if now < self.controls_until {
+                self.hide_controls();
+            } else if side == 0 {
+                self.show_controls();
+            } else {
+                self.taps.show = true;
+            }
+        }
+        // Waits for a possible second tap, which must not land on a button that just appeared.
+        if self.taps.show {
+            match (self.taps.last + AGAIN).checked_duration_since(now) {
+                Some(wait) if !wait.is_zero() => ctx.request_repaint_after(wait),
+                _ => {
+                    self.taps.show = false;
+                    self.show_controls();
+                }
+            }
+        }
+    }
+
+    fn hide_controls(&mut self) {
+        self.controls_until = Instant::now();
+        self.hidden = true;
     }
 
     fn update(&mut self, outcomes: &mut Vec<Outcome>) {
@@ -899,6 +952,43 @@ pub fn leave_fullscreen(ctx: &egui::Context) {
     }
 }
 
+/// A finger instead of a mouse.
+const TOUCH: bool = cfg!(target_os = "android");
+/// Time for another tap to count as the same gesture, and for the text about a jump.
+const AGAIN: Duration = Duration::from_millis(300);
+const JUMP_SHOWN: Duration = Duration::from_millis(800);
+
+/// Tells single taps from repeated ones on the same side of the picture.
+struct Taps {
+    last: Instant,
+    side: i32,
+    jumps: i32,
+    /// The buttons come up unless another tap follows.
+    show: bool,
+}
+
+impl Default for Taps {
+    fn default() -> Self {
+        Self { last: Instant::now(), side: 0, jumps: 0, show: false }
+    }
+}
+
+impl Taps {
+    /// Whether this tap is a jump. After the second tap, each next one jumps again.
+    fn add(&mut self, side: i32, now: Instant) -> bool {
+        let limit = if self.jumps > 0 { JUMP_SHOWN } else { AGAIN };
+        let again = side != 0 && side == self.side && now.duration_since(self.last) < limit;
+        self.jumps = if again { self.jumps + 1 } else { 0 };
+        (self.side, self.last, self.show) = (side, now, self.show && !again);
+        again
+    }
+
+    /// The side and the number of seconds to tell about.
+    fn jumped(&self, now: Instant) -> Option<(i32, i32)> {
+        (self.jumps > 0 && now.duration_since(self.last) < JUMP_SHOWN).then_some((self.side, self.jumps * 10))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -919,5 +1009,20 @@ mod tests {
         for (name, intro, credits) in [("Intro", true, false), ("Opening Credits", true, false), ("End Credits", false, true), ("OP", true, false), ("Chapter 3", false, false)] {
             assert_eq!((is_intro(name), is_credits(name)), (intro, credits), "{name}");
         }
+    }
+
+    #[test]
+    fn tells_one_tap_from_two() {
+        let (start, ms) = (Instant::now(), Duration::from_millis);
+        let mut taps = Taps::default();
+        assert!(!taps.add(1, start + ms(1000)));
+        assert!(taps.add(1, start + ms(1200)));
+        assert!(taps.add(1, start + ms(1800)), "goes on with single taps");
+        assert_eq!(taps.jumped(start + ms(1900)), Some((1, 20)));
+        assert_eq!(taps.jumped(start + ms(2700)), None);
+        assert!(!taps.add(-1, start + ms(1900)), "the other side");
+        assert!(!taps.add(-1, start + ms(2400)), "too late");
+        assert!(!taps.add(0, start + ms(2500)) && !taps.add(0, start + ms(2600)), "the middle");
+        assert_eq!(taps.jumped(start + ms(2600)), None);
     }
 }

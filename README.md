@@ -151,6 +151,8 @@ Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere 
 - Films worden niet gedownload en opnemen kan niet.
 - Beeld boven Full HD wordt verkleind naar Full HD, omdat elk beeld via de processor naar het scherm gaat.
 - Op Android stopt het afspelen als je de app verlaat, en gaat het verder als je terugkomt.
+- Op Android verbergt de speler de klok en de navigatiebalk, en draait het beeld mee met hoe je het toestel houdt. Eén tik toont of verbergt de knoppen; dubbeltikken links of rechts springt 10 seconden. Tablets krijgen de brede indeling van de computer.
+- De APK werkt op 64-bits en 32-bits toestellen.
 - Wachtwoorden van Xtream-accounts staan onversleuteld in de app-map op je apparaat. Veel aanbieders gebruiken `http`, dus ook onderweg zijn ze dan leesbaar.
 - Google Play vraagt om bibliotheken met 16 KB-pagina's. De gebruikte VLC-versie voor Android (3.6.5) heeft die niet; zelf installeren kan wel.
 

@@ -6,10 +6,12 @@ use std::path::PathBuf;
 #[cfg(target_os = "android")]
 mod android {
     use eframe::egui;
+    use jni::JNIEnv;
     use jni::objects::{JObject, JString};
     use std::ffi::c_void;
     use std::path::PathBuf;
-    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock};
     use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
 
     static APP: OnceLock<AndroidApp> = OnceLock::new();
@@ -41,53 +43,108 @@ mod android {
         app().external_data_path()
     }
 
-    /// Also hides the status bar: this runs while the player is open.
     pub fn keep_awake(on: bool) {
-        let flag = WindowManagerFlags::KEEP_SCREEN_ON | WindowManagerFlags::FULLSCREEN;
-        let none = WindowManagerFlags::empty();
+        let (flag, none) = (WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
         app().set_window_flags(if on { flag } else { none }, if on { none } else { flag });
     }
 
-    /// Space taken by the status and navigation bars.
-    pub fn insets(ctx: &egui::Context) -> egui::Margin {
+    /// Runs Java calls; the objects they give are freed afterwards.
+    fn java<T>(call: impl FnOnce(&mut JNIEnv, &JObject) -> jni::errors::Result<T>) -> jni::errors::Result<T> {
+        let vm = unsafe { jni::JavaVM::from_raw(app().vm_as_ptr().cast())? };
+        let mut env = vm.attach_current_thread()?;
+        let activity = unsafe { JObject::from_raw(app().activity_as_ptr().cast()) };
+        let result = env.with_local_frame(16, |env| call(env, &activity));
+        // Do not leave a Java exception behind.
+        let _ = env.exception_clear();
+        result
+    }
+
+    fn sdk(env: &mut JNIEnv) -> jni::errors::Result<i32> {
+        env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()
+    }
+
+    /// While a video fills the screen: no clock and no navigation bar, and the picture turns along with the device.
+    pub fn immersive(on: bool) {
+        static IS_ON: AtomicBool = AtomicBool::new(false);
+        if IS_ON.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        let (flag, none) = (WindowManagerFlags::FULLSCREEN, WindowManagerFlags::empty());
+        app().set_window_flags(if on { flag } else { none }, if on { none } else { flag });
+        app().run_on_java_main_thread(Box::new(move || {
+            let result = java(|env, activity| {
+                // Both ways up, also when the phone itself is locked to one.
+                const FULL_SENSOR: i32 = 10;
+                const UNSPECIFIED: i32 = -1;
+                let orientation = if on { FULL_SENSOR } else { UNSPECIFIED };
+                env.call_method(activity, "setRequestedOrientation", "(I)V", &[orientation.into()])?;
+                if sdk(env)? >= 30 {
+                    let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+                    let bars = env.call_method(&window, "getInsetsController", "()Landroid/view/WindowInsetsController;", &[])?.l()?;
+                    // A swipe from the edge shows them for a moment.
+                    const TRANSIENT_BY_SWIPE: i32 = 2;
+                    env.call_method(&bars, "setSystemBarsBehavior", "(I)V", &[TRANSIENT_BY_SWIPE.into()])?;
+                    env.call_method(&bars, if on { "hide" } else { "show" }, "(I)V", &[SYSTEM_BARS.into()])?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                log::warn!("{error}");
+            }
+        }));
+    }
+
+    // The bits of android.view.WindowInsets.Type.
+    const SYSTEM_BARS: i32 = 1 | 2 | 4;
+    const KEYBOARD: i32 = 8;
+    const CUTOUT: i32 = 128;
+
+    /// Space in pixels taken by the clock, the navigation bar, a camera in the screen and the keyboard: left, top, right, bottom.
+    /// From Android 15 on, an app is always drawn behind them and `content_rect` no longer leaves them out.
+    fn taken() -> jni::errors::Result<[i32; 4]> {
+        java(|env, activity| {
+            if sdk(env)? < 30 {
+                return Err(jni::errors::Error::JavaException);
+            }
+            let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+            let view = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+            let all = env.call_method(&view, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
+            let insets = env.call_method(&all, "getInsets", "(I)Landroid/graphics/Insets;", &[(SYSTEM_BARS | KEYBOARD | CUTOUT).into()])?.l()?;
+            let mut side = |name| env.get_field(&insets, name, "I")?.i();
+            Ok([side("left")?, side("top")?, side("right")?, side("bottom")?])
+        })
+    }
+
+    /// The part of the edges that the system covers.
+    pub fn insets(ctx: &egui::Context) -> egui::epaint::MarginF32 {
+        static LAST: Mutex<([i32; 4], [i32; 2])> = Mutex::new(([0; 4], [0; 2]));
         let scale = ctx.pixels_per_point();
-        let screen = ctx.content_rect().size();
-        let area = app().content_rect();
-        if area.right <= area.left {
-            return egui::Margin::ZERO;
+        let size = ctx.content_rect().size() * scale;
+        let sides = taken().unwrap_or_else(|_| {
+            let area = app().content_rect();
+            if area.right <= area.left { [0; 4] } else { [area.left, area.top, size.x as i32 - area.right, size.y as i32 - area.bottom] }
+        });
+        // Nobody tells when they change, and after turning the screen they come late.
+        let current = (sides, [size.x as i32, size.y as i32]);
+        if std::mem::replace(&mut *LAST.lock().unwrap(), current) != current {
+            ctx.request_repaint_after(std::time::Duration::from_millis(300));
         }
-        let side = |v: f32| v.clamp(0.0, 127.0).ceil() as i8;
-        egui::Margin {
-            left: side(area.left as f32 / scale),
-            top: side(area.top as f32 / scale),
-            right: side(screen.x - area.right as f32 / scale),
-            bottom: side(screen.y - area.bottom as f32 / scale),
-        }
+        let [left, top, right, bottom] = sides.map(|side| side.max(0) as f32 / scale);
+        egui::epaint::MarginF32 { left, right, top, bottom }
     }
 
     pub fn clipboard() -> Option<String> {
-        let read = || -> jni::errors::Result<String> {
-            let vm = unsafe { jni::JavaVM::from_raw(app().vm_as_ptr().cast())? };
-            let mut env = vm.attach_current_thread()?;
-            let activity = unsafe { JObject::from_raw(app().activity_as_ptr().cast()) };
+        // An empty clipboard gives a null pointer, and so an error.
+        let text = java(|env, activity| {
             let name = env.new_string("clipboard")?;
-            let manager = env
-                .call_method(&activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&name).into()])?
-                .l()?;
-            let result = (|| {
-                let clip = env.call_method(&manager, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
-                let item = env.call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[0.into()])?.l()?;
-                let text = env
-                    .call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", &[(&activity).into()])?
-                    .l()?;
-                let text: JString = env.call_method(&text, "toString", "()Ljava/lang/String;", &[])?.l()?.into();
-                Ok(env.get_string(&text)?.into())
-            })();
-            // An empty clipboard gives a null pointer; do not leave a Java exception behind.
-            let _ = env.exception_clear();
-            result
-        };
-        read().ok()
+            let manager = env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&name).into()])?.l()?;
+            let clip = env.call_method(&manager, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
+            let item = env.call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[0.into()])?.l()?;
+            let text = env.call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", &[activity.into()])?.l()?;
+            let text: JString = env.call_method(&text, "toString", "()Ljava/lang/String;", &[])?.l()?.into();
+            Ok(env.get_string(&text)?.into())
+        });
+        text.ok()
     }
 }
 
@@ -109,9 +166,12 @@ pub fn data_dir() -> PathBuf {
 }
 
 #[cfg(not(target_os = "android"))]
-pub fn insets(_ctx: &eframe::egui::Context) -> eframe::egui::Margin {
-    eframe::egui::Margin::ZERO
+pub fn insets(_ctx: &eframe::egui::Context) -> eframe::egui::epaint::MarginF32 {
+    eframe::egui::epaint::MarginF32::ZERO
 }
+
+#[cfg(not(target_os = "android"))]
+pub fn immersive(_on: bool) {}
 
 #[cfg(windows)]
 pub fn keep_awake(on: bool) {
