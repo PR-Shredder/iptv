@@ -145,16 +145,17 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    /// Needs VLC and a stream: PULSETV_STREAM=http://… cargo test records_by_itself -- --ignored
+    /// Needs VLC. PULSETV_STREAM=http://… records a real stream in place of the test film.
     #[test]
     #[ignore]
     fn records_by_itself() {
         let (root, db) = scratch("planned");
         let start = now();
-        plan(&db, &std::env::var("PULSETV_STREAM").unwrap(), start, start + 600);
+        let film = || url::Url::from_file_path(std::path::absolute("tests/tracks.mp4").unwrap()).unwrap().into();
+        plan(&db, &std::env::var("PULSETV_STREAM").unwrap_or_else(|_| film()), start, start + 600);
         let mut recorder = Recorder { root: root.join("it's, a \"test\""), busy: vec![] };
         let until = Instant::now() + Duration::from_secs(25);
-        while Instant::now() < until && recorder.busy.first().is_none_or(|b| b.size < 1_000_000) {
+        while Instant::now() < until && recorder.busy.first().is_none_or(|b| b.size < 100_000) {
             recorder.step(&db, now()).unwrap();
             std::thread::sleep(Duration::from_millis(500));
         }
