@@ -12,10 +12,8 @@ const DOWNLOADS: &str = "https://github.com/PR-Shredder/iptv/releases/download/"
 /// Every release must hold these files; see "Een nieuwe versie uitbrengen" in README.md.
 const FILE: &str = if cfg!(target_os = "android") {
     "mijn-iptv.apk"
-} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-    "MijnIPTV-macos-apple.zip"
 } else if cfg!(target_os = "macos") {
-    "MijnIPTV-macos-intel.zip"
+    "MijnIPTV-macos.zip"
 } else {
     "mijn-iptv.exe"
 };

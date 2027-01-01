@@ -1,4 +1,4 @@
-# Bouwt en test de Mac-versies. De zips staan daarna onder "Artifacts" bij de run.
+# Bouwt de Mac-app en test hem op beide soorten Mac. De zip staat daarna onder "Artifacts" bij de run.
 name: macOS
 on:
   push:
@@ -9,20 +9,31 @@ permissions:
   contents: read
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: macos-15, kind: apple }
-          - { runner: macos-15-intel, kind: intel }
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable && rustup default stable
+      - run: rustup update stable && rustup default stable && rustup target add x86_64-apple-darwin
       - run: macos/build.sh
-      - name: Test, with the VLC from the app
-        run: MIJN_IPTV_VLC="$PWD/target/Mijn IPTV.app/Contents/Resources/libvlc" cargo test -- --include-ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MijnIPTV-macos
+          path: target/MijnIPTV-macos.zip
+  test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: MijnIPTV-macos
+          path: target
+      - run: ditto -x -k target/MijnIPTV-macos.zip target && codesign --verify --deep --strict "target/Mijn IPTV.app"
       - name: Start the app
         run: |
           RUST_LOG=warn "target/Mijn IPTV.app/Contents/MacOS/mijn-iptv" > target/app.log 2>&1 &
@@ -31,14 +42,13 @@ jobs:
           cat target/app.log
           kill -0 $!
           kill $!
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MijnIPTV-macos-${{ matrix.kind }}
-          path: target/MijnIPTV-macos-${{ matrix.kind }}.zip
+      - run: rustup update stable && rustup default stable
+      - name: Test, with the VLC from the app
+        run: MIJN_IPTV_VLC="$PWD/target/Mijn IPTV.app/Contents/Resources/libvlc" cargo test -- --include-ignored --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: screen-${{ matrix.kind }}
+          name: screen-${{ matrix.runner }}
           path: |
             target/screen.png
             target/app.log

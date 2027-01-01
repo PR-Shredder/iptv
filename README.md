@@ -68,7 +68,7 @@ xcode-select --install
 macos/build.sh
 ```
 
-Dit maakt de app voor het soort Mac waarop je bouwt. GitHub bouwt en test beide soorten bij elke wijziging op `main`: zie **Actions**, **macOS**, en dan **Artifacts**. `cargo run` op een Mac heeft `MIJN_IPTV_VLC` nodig, met de map `Contents/Resources/libvlc` uit een gebouwde app.
+Dit maakt één app voor beide soorten Macs (eenmalig nodig: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`). GitHub bouwt hem en test hem op beide soorten bij elke wijziging op `main`: zie **Actions**, **macOS**, en dan **Artifacts**. `cargo run` op een Mac heeft `MIJN_IPTV_VLC` nodig, met de map `Contents/Resources/libvlc` uit een gebouwde app.
 
 De app heeft geen handtekening van Apple, want die vraagt een betaald ontwikkelaarsaccount. De eerste keer openen gaat zo: probeer de app te openen, ga naar **Systeeminstellingen**, **Privacy en beveiliging**, en kies **Open toch**.
 
@@ -102,7 +102,7 @@ cargo test -- --include-ignored
 2. Onderteken de APK steeds met **dezelfde sleutel** (`MIJN_IPTV_KEYSTORE`). Met een andere sleutel weigert Android de update. Bewaar de sleutel buiten de repo.
 3. Maak op GitHub een release met tag `v<versie>`, bijvoorbeeld `v0.3.0`, met deze bestanden en precies deze namen:
    - `mijn-iptv.exe`: het programma zonder de VLC-map, voor de update
-   - `MijnIPTV-macos-apple.zip` en `MijnIPTV-macos-intel.zip`: voor nieuwe installaties en updates
+   - `MijnIPTV-macos.zip`: voor nieuwe installaties en updates
    - `mijn-iptv.apk`: voor nieuwe installaties en updates
    - `MijnIPTV-windows-x64.zip`: de hele map, voor nieuwe installaties
 
