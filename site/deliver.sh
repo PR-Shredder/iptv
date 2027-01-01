@@ -17,12 +17,12 @@ mkdir -p "$work/package/site/download/$version"
 cd "$work/package"
 printf 'name=pulsetv\nversion=%s\nsite=pulsetv\n' "$version" > DEPLOY
 cp "$here/deploy.sh" .
-cp "$files"/{t.PulseTv-setup.exe,t.PulseTv-android.apk,t.mijn-iptv.exe} "site/download/$version/"
+cp "$files"/{t.PulseTv-setup.exe,t.PulseTv-macos.zip,t.PulseTv-android.apk,t.mijn-iptv.exe} "site/download/$version/"
 cp "$here"/{OpenSans-Regular.ttf,OpenSans-Semibold.ttf,icon.png} "$here"/slide-*.jpg site/
 cp "$here/index.html" site/live.html
-# The same page, for t.PulseTv. There is no test version for Mac.
-sed -e 's#PulseTv-setup.exe#t.PulseTv-setup.exe#; s#PulseTv-android.apk#t.PulseTv-android.apk#; s#^<title>PulseTv#<title>t.PulseTv#; s#alt="">PulseTv</p>#alt="">t.PulseTv</p>#' \
-  -e '/PulseTv-macos.zip/d; s#<meta name="description"#<meta name="robots" content="noindex">\n&#' \
+# The same page, for t.PulseTv.
+sed -e 's#PulseTv-setup.exe#t.PulseTv-setup.exe#; s#PulseTv-macos.zip#t.PulseTv-macos.zip#; s#PulseTv-android.apk#t.PulseTv-android.apk#; s#^<title>PulseTv#<title>t.PulseTv#; s#alt="">PulseTv</p>#alt="">t.PulseTv</p>#' \
+  -e 's#<meta name="description"#<meta name="robots" content="noindex">\n&#' \
   -e "s#<p class=\"lead\">.*#<p class=\"lead\">Test version @VERSION@. It installs next to the normal PulseTv, with its own playlists, and can have bugs.</p>#; s/@VERSION@/$version/g" \
   "$here/index.html" > site/index.html
 

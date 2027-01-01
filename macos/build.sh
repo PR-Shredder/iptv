@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # Bouwt target/PulseTv-macos.zip: één app voor Macs met een Apple-chip en met Intel.
+# Met PULSETV_TEST=0.8.1.2 wordt het de testapp, target/t.PulseTv-macos.zip.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VLC=3.0.24
+name=PulseTv id=nl.mijniptv.app
+[ -z "${PULSETV_TEST:-}" ] || name=t.PulseTv id=nl.mijniptv.test
 mkdir -p target
 MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --target aarch64-apple-darwin
 MACOSX_DEPLOYMENT_TARGET=10.13 cargo build --release --target x86_64-apple-darwin
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-app="target/PulseTv.app"
+version=${PULSETV_TEST:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}
+app="target/$name.app"
 rm -rf "$app" target/icon.iconset
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/libvlc" target/icon.iconset
 lipo -create target/{aarch64,x86_64}-apple-darwin/release/mijn-iptv -output "$app/Contents/MacOS/mijn-iptv"
@@ -43,8 +46,8 @@ cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-    <key>CFBundleName</key><string>PulseTv</string>
-    <key>CFBundleIdentifier</key><string>nl.mijniptv.app</string>
+    <key>CFBundleName</key><string>$name</string>
+    <key>CFBundleIdentifier</key><string>$id</string>
     <key>CFBundleExecutable</key><string>mijn-iptv</string>
     <key>CFBundleIconFile</key><string>icon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -60,7 +63,7 @@ EOF
 find "$app/Contents/Resources/libvlc" -name '*.dylib' -exec codesign --force --sign - {} +
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
-zip="target/PulseTv-macos.zip"
+zip="target/$name-macos.zip"
 rm -f "$zip"
 ditto -c -k --keepParent "$app" "$zip"
 echo "Klaar: $zip"

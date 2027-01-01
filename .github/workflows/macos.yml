@@ -2,6 +2,9 @@
 name: macOS
 on:
   workflow_dispatch:
+    inputs:
+      test:
+        description: Version of t.PulseTv, such as 0.8.1.2. Empty for the normal app.
   workflow_call:
 permissions:
   contents: read
@@ -12,12 +15,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable && rustup target add x86_64-apple-darwin
-      - run: macos/build.sh
+      - run: |
+          [ -z "$TEST" ] || export PULSETV_TEST="$TEST"
+          macos/build.sh
+        env:
+          TEST: ${{ inputs.test }}
       - uses: actions/upload-artifact@v4
         with:
           retention-days: 1
           name: PulseTv-macos
-          path: target/PulseTv-macos.zip
+          path: target/*PulseTv-macos.zip
   test:
     needs: build
     strategy:
@@ -32,10 +39,10 @@ jobs:
         with:
           name: PulseTv-macos
           path: target
-      - run: ditto -x -k target/PulseTv-macos.zip target && codesign --verify --deep --strict "target/PulseTv.app"
+      - run: ditto -x -k target/*PulseTv-macos.zip target && mv target/*PulseTv.app target/app.app && codesign --verify --deep --strict target/app.app
       - name: Start the app
         run: |
-          RUST_LOG=warn "target/PulseTv.app/Contents/MacOS/mijn-iptv" > target/app.log 2>&1 &
+          RUST_LOG=warn "target/app.app/Contents/MacOS/mijn-iptv" > target/app.log 2>&1 &
           sleep 12
           screencapture -x target/screen.png || true
           cat target/app.log
@@ -43,7 +50,7 @@ jobs:
           kill $!
       - run: rustup update stable && rustup default stable
       - name: Test, with the VLC from the app
-        run: MIJN_IPTV_VLC="$PWD/target/PulseTv.app/Contents/Resources/libvlc" cargo test -- --include-ignored --nocapture
+        run: MIJN_IPTV_VLC="$PWD/target/app.app/Contents/Resources/libvlc" cargo test -- --include-ignored --nocapture
       - uses: actions/upload-artifact@v4
         if: always()
         with:

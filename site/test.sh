@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Maakt op Linux een testversie, t.PulseTv, voor Windows en Android: site/test.sh <nummer>
 # Het nummer komt achter de versie uit Cargo.toml (0.8.1 en 2 wordt 0.8.1.2) en moet elke keer hoger zijn.
+# De Mac-versie komt van GitHub: start daar de workflow macOS met dezelfde versie en zet de zip erbij.
 # Nodig: mingw-w64, nsis en wat android/build.sh vraagt, met MIJN_IPTV_KEYSTORE voor de echte sleutel.
 set -euo pipefail
 cd "$(dirname "$0")/.."
