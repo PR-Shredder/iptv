@@ -100,14 +100,15 @@ cargo test -- --include-ignored
 
 ### Een nieuwe versie uitbrengen
 
-1. Verhoog `version` in `Cargo.toml`, bouw voor Windows en Android, en push.
-2. Onderteken de APK steeds met **dezelfde sleutel** (`MIJN_IPTV_KEYSTORE`). Met een andere sleutel weigert Android de update. Bewaar de sleutel buiten de repo.
-3. Maak op GitHub een release met tag `v<versie>`, bijvoorbeeld `v0.3.0`, met deze bestanden en precies deze namen:
-   - `mijn-iptv.exe`: het programma zonder de VLC-map, voor de update
-   - `MijnIPTV-macos.zip`: voor nieuwe installaties en updates
-   - `mijn-iptv.apk`: voor nieuwe installaties en updates
-   - `MijnIPTV-setup.exe`: het installatieprogramma voor Windows
-   - `MijnIPTV-windows-x64.zip`: de hele map, voor Windows zonder installatie
+Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en zet de release `v<versie>` zelf online, met deze bestanden:
+
+- `MijnIPTV-setup.exe`: het installatieprogramma voor Windows
+- `MijnIPTV-windows-x64.zip`: de hele map, voor Windows zonder installatie
+- `MijnIPTV-macos.zip`: voor nieuwe installaties en updates
+- `mijn-iptv.apk`: voor nieuwe installaties en updates
+- `mijn-iptv.exe`: het programma zonder de VLC-map, voor de update
+
+Eenmalig nodig: het geheim `ANDROID_KEYSTORE_BASE64` in **Settings**, **Secrets and variables**, **Actions**, met de uitvoer van `base64 -w0 <sleutelbestand>`. Gebruik altijd **dezelfde sleutel**, anders weigert Android de update. Zet de sleutel nooit in de repo.
 
 Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere VLC nodig, dan moeten gebruikers het installatieprogramma opnieuw uitvoeren of de zip opnieuw uitpakken.
 

@@ -4,6 +4,8 @@ $vlcVersion = "3.0.24"
 $target = "x86_64-pc-windows-msvc"
 Set-Location (Join-Path $PSScriptRoot "..")
 
+# Zo heeft de app geen Visual C++-pakket nodig op de pc van de gebruiker.
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
 cargo build --release --target $target
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

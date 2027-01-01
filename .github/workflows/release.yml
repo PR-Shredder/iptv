@@ -1,0 +1,78 @@
+# Brengt een nieuwe versie uit zodra `version` in Cargo.toml op main omhoog gaat: bouwt en test alles,
+# en zet het als release v<versie> op GitHub. Daar vindt de app zijn updates. Een push zonder nieuwe
+# versie doet niets. Mislukt er iets, dan komt er geen release: los het op en push opnieuw.
+# Eenmalig, in Settings > Secrets and variables > Actions: ANDROID_KEYSTORE_BASE64, de Android-sleutel in base64.
+name: Release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency: release
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      go: ${{ steps.version.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name' > tags && grep -qxF "v$version" tags; then
+            echo "$version is already released."
+            exit 0
+          fi
+          [ -s tags ] || { echo "::error::Could not read the releases."; exit 1; }
+          if [ -z "$KEYSTORE" ]; then
+            echo "::error::The secret ANDROID_KEYSTORE_BASE64 is missing (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          echo "go=true" >> "$GITHUB_OUTPUT"
+  windows:
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    uses: ./.github/workflows/windows.yml
+  macos:
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    uses: ./.github/workflows/macos.yml
+  android:
+    needs: check
+    if: needs.check.outputs.go == 'true'
+    uses: ./.github/workflows/android.yml
+    secrets: inherit
+  publish:
+    needs: [check, windows, macos, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: MijnIPTV-*
+          path: files
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cat > notes.md <<'EOF'
+          | Device | File |
+          | --- | --- |
+          | Windows, with installer | `MijnIPTV-setup.exe` |
+          | Windows, without installing | `MijnIPTV-windows-x64.zip` |
+          | Mac, Apple chip or Intel | `MijnIPTV-macos.zip` |
+          | Android | `mijn-iptv.apk` |
+
+          `mijn-iptv.exe` is only for updates inside the app. It does not work on its own.
+          EOF
+          cd files
+          gh release create "v$VERSION" MijnIPTV-setup.exe MijnIPTV-windows-x64.zip MijnIPTV-macos.zip mijn-iptv.apk mijn-iptv.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Mijn IPTV $VERSION" --notes-file ../notes.md --generate-notes

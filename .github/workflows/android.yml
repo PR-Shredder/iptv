@@ -1,0 +1,38 @@
+# Bouwt de APK. Zonder ANDROID_KEYSTORE_BASE64 met een tijdelijke sleutel: die kan een bestaande app niet bijwerken.
+name: Android
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "assets/**", "android/**", "Cargo.*", ".github/workflows/android.yml"]
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable && rustup target add aarch64-linux-android
+      - name: Build
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          # The key every release so far is signed with; Android refuses an update with another one.
+          CERTIFICATE: d22b004e251bd2df3c71e6efb88a4aaaee6836122afe3ce26ed0cfed19a25bdc
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            export MIJN_IPTV_KEYSTORE="$RUNNER_TEMP/release.keystore"
+            echo "$KEYSTORE" | base64 -d > "$MIJN_IPTV_KEYSTORE"
+          fi
+          android/build.sh
+          if [ -n "$KEYSTORE" ]; then
+            "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs target/mijn-iptv.apk | grep -F "$CERTIFICATE"
+          else
+            echo "::warning::No signing key: this APK can't update an installed app."
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MijnIPTV-android
+          path: target/mijn-iptv.apk
+          if-no-files-found: error

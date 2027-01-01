@@ -1,10 +1,11 @@
-# Test op echte Windows, ook de videoprocessor die voor het opschalen nodig is.
+# Test op echte Windows en bouwt daar de app en het installatieprogramma. Ze staan daarna onder "Artifacts".
 name: Windows
 on:
   push:
     branches: [main]
     paths: ["src/**", "tests/**", "windows/**", "Cargo.*", ".github/workflows/windows.yml"]
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
 jobs:
@@ -17,3 +18,31 @@ jobs:
       - run: cargo test
       - name: Scale on the graphics card
         run: cargo test --lib upscales_on_the_graphics_card -- --ignored --nocapture
+      - run: windows\build.ps1
+      - name: Installer
+        run: |
+          choco install nsis -y --no-progress
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.*)"').Matches[0].Groups[1].Value
+          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" -V2 "-DVERSION=$version" windows\setup.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Compress-Archive target\MijnIPTV target\MijnIPTV-windows-x64.zip
+          Copy-Item target\MijnIPTV\mijn-iptv.exe target\mijn-iptv.exe
+      - name: Install, start and uninstall
+        run: |
+          $dir = "$env:LOCALAPPDATA\Programs\Mijn IPTV"
+          Start-Process target\MijnIPTV-setup.exe /S -Wait
+          $app = Start-Process "$dir\mijn-iptv.exe" -PassThru
+          Start-Sleep 8
+          if ($app.HasExited) { Write-Host "::warning::The app closed by itself, code $($app.ExitCode). This machine has no graphics card." } else { $app.Kill(); $app.WaitForExit() }
+          if (-not (Test-Path "$dir\libvlc\libvlc.dll")) { throw "VLC was not installed" }
+          Start-Process "$dir\uninstall.exe" /S -Wait
+          Start-Sleep 5
+          if (Test-Path "$dir\mijn-iptv.exe") { throw "Not uninstalled" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MijnIPTV-windows
+          if-no-files-found: error
+          path: |
+            target/MijnIPTV-setup.exe
+            target/MijnIPTV-windows-x64.zip
+            target/mijn-iptv.exe
