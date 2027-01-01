@@ -61,6 +61,8 @@ powershell -ExecutionPolicy Bypass -File windows\build.ps1
 
 De app staat in `target\MijnIPTV\`, met VLC in de map `libvlc` ernaast. Er is geen installatie nodig: start `mijn-iptv.exe` of zip de hele map.
 
+Het installatieprogramma maak je daarna met [NSIS](https://nsis.sourceforge.io): `makensis -DVERSION=0.5.0 windows/setup.nsi`. Het installeert voor één gebruiker, zonder beheerdersrechten, in `%LOCALAPPDATA%\Programs\Mijn IPTV`.
+
 ### macOS (Apple-chip: 11 of nieuwer, Intel: 10.13 of nieuwer)
 
 ```bash
@@ -104,9 +106,10 @@ cargo test -- --include-ignored
    - `mijn-iptv.exe`: het programma zonder de VLC-map, voor de update
    - `MijnIPTV-macos.zip`: voor nieuwe installaties en updates
    - `mijn-iptv.apk`: voor nieuwe installaties en updates
-   - `MijnIPTV-windows-x64.zip`: de hele map, voor nieuwe installaties
+   - `MijnIPTV-setup.exe`: het installatieprogramma voor Windows
+   - `MijnIPTV-windows-x64.zip`: de hele map, voor Windows zonder installatie
 
-Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere VLC nodig, dan moeten gebruikers de zip opnieuw uitpakken.
+Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere VLC nodig, dan moeten gebruikers het installatieprogramma opnieuw uitvoeren of de zip opnieuw uitpakken.
 
 ## Toetsen
 
