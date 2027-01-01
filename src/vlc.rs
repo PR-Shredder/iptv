@@ -40,6 +40,14 @@ api! {
     media_player_get_time(Ptr) -> i64;
     media_player_set_time(Ptr, i64);
     media_player_get_length(Ptr) -> i64;
+    media_player_new(Ptr) -> Ptr;
+    media_player_get_full_chapter_descriptions(Ptr, c_int, *mut *mut *mut Chapter) -> c_int;
+    chapter_descriptions_release(*mut *mut Chapter, c_uint);
+    audio_get_volume(Ptr) -> c_int;
+    audio_set_volume(Ptr, c_int) -> c_int;
+    audio_output_device_enum(Ptr) -> *mut Device;
+    audio_output_device_list_release(*mut Device);
+    audio_output_device_set(Ptr, *const c_char, *const c_char);
     audio_get_track_description(Ptr) -> *mut Choice;
     audio_get_track(Ptr) -> c_int;
     audio_set_track(Ptr, c_int) -> c_int;
@@ -77,6 +85,21 @@ struct VideoTrack {
     sar_den: c_uint,
 }
 
+#[repr(C)]
+struct Chapter {
+    start: i64,
+    length: i64,
+    name: *const c_char,
+}
+
+/// One entry of a linked list of speakers, headphones and screens with sound.
+#[repr(C)]
+struct Device {
+    next: *mut Device,
+    id: *const c_char,
+    name: *const c_char,
+}
+
 /// One entry of a linked list of sound or subtitle tracks.
 #[repr(C)]
 struct Choice {
@@ -101,8 +124,9 @@ pub enum State {
 }
 
 pub struct Vlc {
-    api: Api,
+    api: &'static Api,
     instance: Ptr,
+    direct: bool,
 }
 
 // libvlc is thread-safe.
@@ -111,22 +135,85 @@ unsafe impl Sync for Vlc {}
 
 impl Vlc {
     /// Never unloaded: libvlc's own threads and plugins may outlive a player.
-    pub fn load() -> Result<&'static Self> {
+    /// With `direct`, a receiver or soundbar gets Dolby and DTS as they are in the stream.
+    pub fn load(direct: bool) -> Result<&'static Self> {
+        static LOADED: Mutex<(Option<&Api>, [Option<&Vlc>; 2])> = Mutex::new((None, [None; 2]));
+        let mut loaded = LOADED.lock().unwrap();
+        if let Some(vlc) = loaded.1[direct as usize] {
+            return Ok(vlc);
+        }
         unsafe {
-            let library = open_library().context(t!("The video library (libvlc) was not found.", "De videobibliotheek (libvlc) is niet gevonden."))?;
-            let api = Api::load(library).context(t!("This version of libvlc is not supported.", "Deze versie van libvlc wordt niet ondersteund."))?;
-            let args = [c"--quiet", c"--no-video-title-show", c"--network-caching=1500"].map(|a| a.as_ptr());
-            let instance = (api.new)(args.len() as c_int, args.as_ptr());
+            let api = match loaded.0 {
+                Some(api) => api,
+                None => {
+                    let library = open_library().context(t!("The video library (libvlc) was not found.", "De videobibliotheek (libvlc) is niet gevonden."))?;
+                    Box::leak(Box::new(Api::load(library).context(t!("This version of libvlc is not supported.", "Deze versie van libvlc wordt niet ondersteund."))?))
+                }
+            };
+            loaded.0 = Some(api);
+            let mut args = vec![c"--quiet", c"--no-video-title-show", c"--network-caching=1500"];
+            let normal = args.len();
+            if direct {
+                args.push(c"--spdif");
+                if cfg!(windows) {
+                    // Dolby TrueHD and DTS-HD too.
+                    args.push(c"--mmdevice-passthrough=2");
+                }
+            }
+            let new = |args: &[&CStr]| {
+                let args: Vec<_> = args.iter().map(|a| a.as_ptr()).collect();
+                (api.new)(args.len() as c_int, args.as_ptr())
+            };
+            let mut instance = new(&args);
+            if instance.is_null() && direct {
+                log::warn!("no direct sound");
+                instance = new(&args[..normal]);
+            }
             if instance.is_null() {
                 bail!(t!("The video library (libvlc) could not start.", "De videobibliotheek (libvlc) kon niet starten."));
             }
-            (api.set_user_agent)(instance, c"Mijn IPTV".as_ptr(), concat!("MijnIPTV/", env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast());
-            Ok(Box::leak(Box::new(Self { api, instance })))
+            (api.set_user_agent)(instance, c"PulseTv".as_ptr(), concat!("PulseTv/", env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast());
+            let vlc = Box::leak(Box::new(Self { api, instance, direct }));
+            loaded.1[direct as usize] = Some(vlc);
+            Ok(vlc)
         }
     }
 
+    /// Where the sound can go: id and name.
+    pub fn sound_devices(&self) -> Vec<(String, String)> {
+        unsafe {
+            let player = (self.api.media_player_new)(self.instance);
+            if player.is_null() {
+                return vec![];
+            }
+            let devices = self.devices_of(player);
+            (self.api.media_player_release)(player);
+            devices
+        }
+    }
+
+    unsafe fn devices_of(&self, player: Ptr) -> Vec<(String, String)> {
+        let mut found = vec![];
+        unsafe {
+            let first = (self.api.audio_output_device_enum)(player);
+            let mut next = first;
+            while let Some(device) = next.as_ref() {
+                let [id, name] = [device.id, device.name].map(|text| if text.is_null() { String::new() } else { CStr::from_ptr(text).to_string_lossy().into_owned() });
+                // The one without an id is the default, which the app offers itself.
+                if !id.is_empty() && !name.is_empty() {
+                    found.push((id, name));
+                }
+                next = device.next;
+            }
+            if !first.is_null() {
+                (self.api.audio_output_device_list_release)(first);
+            }
+        }
+        found
+    }
+
     /// `on_frame` is called from a VLC thread for every new picture.
-    pub fn play(&'static self, url: &str, start_ms: i64, on_frame: impl Fn() + Send + Sync + 'static) -> Result<Player> {
+    pub fn play(&'static self, url: &str, start_ms: i64, device: &str, on_frame: impl Fn() + Send + Sync + 'static) -> Result<Player> {
         let url = CString::new(url)?;
         let screen = Box::into_raw(Box::new(Screen {
             back: vec![],
@@ -136,7 +223,7 @@ impl Vlc {
             on_frame: Box::new(on_frame),
         }));
         unsafe {
-            let api = &self.api;
+            let api = self.api;
             let front = (*screen).front.clone();
             let media = (api.media_new_location)(self.instance, url.as_ptr());
             if start_ms > 0 {
@@ -147,8 +234,10 @@ impl Vlc {
             (api.media_release)(media);
             (api.video_set_callbacks)(player, lock, None, display, screen.cast());
             (api.video_set_format_callbacks)(player, setup, None);
+            let started = Player { vlc: self, player, screen, front };
+            started.set_sound_device(device);
             (api.media_player_play)(player);
-            Ok(Player { vlc: self, player, screen, front })
+            Ok(started)
         }
     }
 }
@@ -338,6 +427,52 @@ impl Player {
         found
     }
 
+    /// Id and name.
+    pub fn sound_devices(&self) -> Vec<(String, String)> {
+        unsafe { self.vlc.devices_of(self.player) }
+    }
+
+    /// Empty for the default. A device that is no longer there is ignored.
+    pub fn set_sound_device(&self, id: &str) {
+        // On Android direct sound is a device, not a setting.
+        let id = if cfg!(target_os = "android") && self.vlc.direct { "encoded" } else { id };
+        if !id.is_empty() && !cfg!(target_os = "android") && !self.sound_devices().iter().any(|d| d.0 == id) {
+            return;
+        }
+        if let Ok(id) = CString::new(id)
+            && (!id.is_empty() || unsafe { (self.vlc.api.media_player_get_state)(self.player) } == 3)
+        {
+            unsafe { (self.vlc.api.audio_output_device_set)(self.player, std::ptr::null(), id.as_ptr()) }
+        }
+    }
+
+    /// From 0 to 100, or -1 while there is no sound yet.
+    pub fn volume(&self) -> i32 {
+        unsafe { (self.vlc.api.audio_get_volume)(self.player) }
+    }
+
+    pub fn set_volume(&self, volume: i32) {
+        unsafe { (self.vlc.api.audio_set_volume)(self.player, volume) };
+    }
+
+    /// Start, end and name of the chapters in the file, if it has any.
+    pub fn chapters(&self) -> Vec<(i64, i64, String)> {
+        unsafe {
+            let mut list = null_mut();
+            let count = (self.vlc.api.media_player_get_full_chapter_descriptions)(self.player, -1, &mut list);
+            if count <= 0 {
+                return vec![];
+            }
+            let found = (0..count as usize)
+                .map(|i| &**list.add(i))
+                .filter(|c| !c.name.is_null())
+                .map(|c| (c.start, c.start + c.length, CStr::from_ptr(c.name).to_string_lossy().into_owned()))
+                .collect();
+            (self.vlc.api.chapter_descriptions_release)(list, count as c_uint);
+            found
+        }
+    }
+
     /// -1 when off.
     pub fn track(&self, kind: Tracks) -> i32 {
         unsafe {
@@ -440,7 +575,7 @@ mod tests {
     #[ignore]
     fn plays_and_switches_tracks() {
         let file = url::Url::from_file_path(std::path::absolute("tests/tracks.mp4").unwrap()).unwrap();
-        let player = Vlc::load().unwrap().play(file.as_str(), 0, || ()).unwrap();
+        let player = Vlc::load(false).unwrap().play(file.as_str(), 0, "", || ()).unwrap();
         wait("playing", || player.state() == State::Playing && player.time() > 0);
         let size = std::cell::Cell::new([0; 2]);
         wait("picture", || {

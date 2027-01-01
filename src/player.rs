@@ -1,11 +1,13 @@
 //! Het afspeelscherm.
 
-use crate::app::{ACCENT, BADGE, FULL, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
+use crate::app::{ACCENT, BADGE, FULL, bar, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
 use crate::db::{Item, Kind, Program, now};
+use crate::intro::{self, Finder};
 use crate::{enhance, glass, platform, upscale, window};
 use crate::vlc::{Player, State, Tracks, Vlc};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 pub struct PlayerScreen {
@@ -27,8 +29,22 @@ pub struct PlayerScreen {
     suspended: bool,
     /// Tracks the viewer chose; kept when the stream starts again.
     chosen: [Option<i32>; 2],
-    upscaling: i64,
-    denoise: bool,
+    settings: Settings,
+    muted: bool,
+    volume_changed: Instant,
+    /// After a key or the mouse wheel; the menu shows it itself.
+    show_volume: bool,
+    /// There is an episode after this one.
+    has_next: bool,
+    /// When `position` last changed.
+    clock: Instant,
+    /// Of the first minutes; see the intro module.
+    looks: Vec<u64>,
+    slot: i64,
+    finder: Finder,
+    /// How long the picture has looked like end credits.
+    credits: u32,
+    chapters: Vec<(i64, i64, String)>,
     /// Size of the picture in the stream.
     source: [usize; 2],
     /// Height of the picture in the stream and on the screen.
@@ -40,8 +56,36 @@ const BEST: i64 = 0;
 const OFF: i64 = 1;
 const FSR: i64 = 2;
 
+/// Quality of upscaling until the viewer chooses another.
+pub const QUALITY: i64 = 60;
+/// The setting for no subtitles at all.
+const NONE: &str = "-";
+/// Settings with the sound and subtitles the viewer chose last.
+pub const LANGUAGES: [&str; 2] = ["audio_language", "subtitle_language"];
+
+/// What the viewer chose before.
+#[derive(Clone, Default)]
+pub struct Settings {
+    pub upscaling: i64,
+    /// From 0 to 100, like the volume.
+    pub quality: i64,
+    pub denoise: bool,
+    pub volume: i64,
+    pub languages: [String; 2],
+    pub sound_device: String,
+    pub direct_sound: bool,
+    /// Starts the next episode by itself.
+    pub autoplay: bool,
+}
+
 pub enum Outcome {
+    /// The viewer leaves the large picture.
     Close,
+    Ended,
+    /// Play the next episode.
+    Next,
+    DirectSound(bool),
+    SetText(&'static str, String),
     /// Store this position and length.
     Save(i64, i64),
     /// Store this setting.
@@ -49,7 +93,8 @@ pub enum Outcome {
 }
 
 impl PlayerScreen {
-    pub fn new(item: Item, parent: Option<Item>, start: i64, [upscaling, denoise]: [i64; 2], vlc: &anyhow::Result<&'static Vlc>, ctx: &egui::Context) -> Self {
+    #[expect(clippy::too_many_arguments)]
+    pub fn new(item: Item, parent: Option<Item>, start: i64, settings: Settings, has_next: bool, intro: Vec<u64>, vlc: &anyhow::Result<&'static Vlc>, ctx: &egui::Context) -> Self {
         let now = Instant::now();
         let mut screen = Self {
             item,
@@ -67,8 +112,17 @@ impl PlayerScreen {
             paused: false,
             suspended: false,
             chosen: [None; 2],
-            upscaling,
-            denoise: denoise != 0,
+            settings,
+            muted: false,
+            volume_changed: now,
+            show_volume: false,
+            has_next,
+            clock: now,
+            looks: vec![],
+            slot: -1,
+            finder: Finder::new(intro),
+            credits: 0,
+            chapters: vec![],
             source: [0; 2],
             heights: [0; 2],
         };
@@ -95,12 +149,15 @@ impl PlayerScreen {
         let started = match vlc {
             Ok(vlc) => {
                 let ctx = ctx.clone();
-                vlc.play(&self.item.url, if self.is_live() { 0 } else { self.position }, move || ctx.request_repaint())
+                vlc.play(&self.item.url, if self.is_live() { 0 } else { self.position }, &self.settings.sound_device, move || ctx.request_repaint())
             }
             Err(error) => Err(anyhow::anyhow!("{error}")),
         };
         match started {
-            Ok(player) => self.player = Some(player),
+            Ok(player) => {
+                self.player = Some(player);
+                self.volume_changed = Instant::now();
+            }
             Err(error) => self.error = Some(error.to_string()),
         }
     }
@@ -119,6 +176,9 @@ impl PlayerScreen {
             self.start(vlc, ctx);
         }
         self.update(&mut outcomes);
+        if self.has_played {
+            self.choose_languages();
+        }
         outcomes
     }
 
@@ -144,12 +204,19 @@ impl PlayerScreen {
             let quality = if lines >= 1080 { "FHD" } else if lines >= 720 { "HD" } else { "SD" };
             let mut left = area.left() + 14.0;
             for (text, live) in [("LIVE", true), (quality, false)] {
+                if live && !self.is_live() {
+                    continue;
+                }
                 let galley = ui.painter().layout_no_wrap(text.into(), FontId::new(13.0, semibold()), Color32::WHITE);
                 let rect = Rect::from_min_size(pos2(left, area.top() + 14.0), galley.size() + vec2(18.0, 8.0));
                 if live { ui.painter().rect_filled(rect, 7.0, BADGE) } else { ui.painter().add(glass::shape(rect, 7.0, glass_tint(), 1.0)) };
                 ui.painter().galley(rect.min + vec2(9.0, 4.0), galley, Color32::WHITE);
                 left = rect.right() + 8.0;
             }
+        }
+        if self.length > 0 && !self.is_live() {
+            let line = Rect::from_min_max(pos2(area.left() + 14.0, area.bottom() - 14.0), pos2(area.right() - 14.0, area.bottom() - 10.0));
+            bar(ui, line, self.position as f32 / self.length as f32);
         }
         let response = ui.interact(area, ui.scope_id().with("preview"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("Large picture", "Groot beeld")));
@@ -212,6 +279,13 @@ impl PlayerScreen {
                 self.controls(ui, area, &mut outcomes, on_now);
             });
         }
+        self.offers(ui, area, &mut outcomes);
+        if self.volume_changed.elapsed() < Duration::from_millis(1200) && self.has_played && !in_menu && self.show_volume {
+            let text = if self.muted { t!("Muted", "Gedempt").to_owned() } else { tf!("Volume {}%", "Volume {}%", self.settings.volume) };
+            let rect = Rect::from_center_size(pos2(area.center().x, area.top() + 60.0), vec2(170.0, 48.0));
+            panel(ui, rect, 24.0);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, text, FontId::new(17.0, semibold()), Color32::WHITE);
+        }
         window::resize_edges(ui, area);
         outcomes
     }
@@ -226,11 +300,21 @@ impl PlayerScreen {
                         player.set_track(kind, id);
                     }
                 }
+                // Only for a moment, because some outputs refuse or round it.
+                let volume = if self.muted { 0 } else { self.settings.volume as i32 };
+                if self.volume_changed.elapsed() < Duration::from_secs(3) && player.volume() >= 0 && player.volume() != volume {
+                    player.set_volume(volume);
+                }
                 let time = player.time();
                 if time > 0 || self.texture.is_some() {
-                    self.position = time;
+                    if time != self.position {
+                        self.position = time;
+                        self.clock = Instant::now();
+                    }
                     if !self.has_played {
                         self.has_played = true;
+                        self.chapters = player.chapters();
+                        self.volume_changed = Instant::now();
                         outcomes.extend(self.save());
                     }
                 }
@@ -242,7 +326,7 @@ impl PlayerScreen {
             State::Ended if self.has_played => {
                 self.position = self.length;
                 outcomes.extend(self.save());
-                outcomes.push(Outcome::Close);
+                outcomes.push(if self.has_next && self.settings.autoplay { Outcome::Next } else { Outcome::Ended });
             }
             State::Ended | State::Failed => self.fail(t!("This stream can't be played.", "Deze stream kan niet worden afgespeeld.")),
             State::Loading => {}
@@ -260,13 +344,17 @@ impl PlayerScreen {
     }
 
     fn draw_picture(&mut self, ui: &mut Ui, area: Rect, radius: f32) {
+        let slot = self.slot_now();
+        let look = slot.is_some();
         let Some(player) = &self.player else { return };
-        let texture = &mut self.texture;
         let mut new_size = false;
         let source = &mut self.source;
+        let texture = &mut self.texture;
+        let mut seen = None;
         player.take_frame(|from, size, pixels| {
             new_size = *source != from;
             *source = from;
+            seen = look.then(|| (intro::look(size, pixels), intro::looks_like_credits(size, pixels)));
             let image = egui::ColorImage::from_rgba_premultiplied(size, pixels);
             match texture {
                 Some(t) if t.resolution() == size => t.set(image, egui::TextureOptions::LINEAR),
@@ -276,25 +364,31 @@ impl PlayerScreen {
         if new_size {
             self.aspect = player.pixel_aspect();
         }
-        if let Some(texture) = texture {
+        if let (Some(slot), Some((look, credits))) = (slot, seen) {
+            self.watch(slot, look, credits);
+        }
+        let Some(player) = &self.player else { return };
+        if let Some(texture) = &self.texture {
             let size = vec2(self.source[0] as f32 * self.aspect, self.source[1] as f32);
             let size = size * (area.width() / size.x).min(area.height() / size.y);
+            // Narrow bars look like a mistake, and nobody sees a picture that is a little wider. 6.5% is a maximized window with a taskbar.
+            let size = if (area.width() / size.x).max(area.height() / size.y) < 1.065 { area.size() } else { size };
             let picture = Rect::from_center_size(area.center(), size);
             // With bars beside the picture, only the frame around it is rounded.
             let radius = if (area.size() - size).max_elem() < 4.0 { radius } else { 0.0 };
             self.heights = [self.source[1], (picture.height() * ui.ctx().pixels_per_point()).round() as usize];
-            let enlarge = self.upscaling != OFF && radius == 0.0 && self.heights[1] > self.heights[0];
+            let improve = self.settings.upscaling != OFF && radius == 0.0;
+            let enlarge = improve && self.heights[1] > self.heights[0];
             // shortcut: at most 1440 lines, because every picture is copied back from the card; share the texture to go higher.
             let pixels = picture.size() * ui.ctx().pixels_per_point();
             let pixels = pixels * (1440.0 / pixels.y).min(2560.0 / pixels.x).min(1.0);
             player.enhance(enhance::Wanted {
-                denoise: self.denoise,
-                size: (enlarge && self.upscaling == BEST).then(|| [pixels.x, pixels.y].map(|n| (n / 2.0).round() as usize * 2)),
+                denoise: self.settings.denoise,
+                size: (enlarge && self.settings.upscaling == BEST).then(|| [pixels.x, pixels.y].map(|n| (n / 2.0).round() as usize * 2)),
             });
-            if enlarge
-                // Not when the graphics card already enlarged it.
-                && texture.resolution() == self.source
-                && let Some(shape) = upscale::shape(picture, texture.id(), texture.resolution())
+            // What the graphics card enlarged itself is sharpened too.
+            if improve
+                && let Some(shape) = upscale::shape(picture, texture.id(), texture.resolution(), self.source, self.settings.quality as f32 / 100.0)
             {
                 ui.painter().add(shape);
                 return;
@@ -351,6 +445,22 @@ impl PlayerScreen {
         if pressed(Key::ArrowRight) {
             self.seek(self.position + 10_000);
         }
+        let louder = 5 * (i64::from(pressed(Key::ArrowUp)) - i64::from(pressed(Key::ArrowDown))) + wheel(ctx);
+        if louder != 0 {
+            self.set_volume(self.settings.volume + louder);
+            self.show_volume = true;
+            outcomes.push(self.keep_volume());
+        }
+        if pressed(Key::M) {
+            self.toggle_mute();
+            self.show_volume = true;
+        }
+        if pressed(Key::S) && self.intro_end().is_some() {
+            self.take_offer(outcomes);
+        }
+        if pressed(Key::N) && self.has_next {
+            outcomes.push(Outcome::Next);
+        }
         if pressed(Key::F) || pressed(Key::F11) {
             toggle_fullscreen(ctx);
         }
@@ -399,7 +509,7 @@ impl PlayerScreen {
         let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 44.0), area.max);
         let programme = on_now.filter(|_| self.is_live());
         let subtitle = self.parent.as_ref().map(|p| p.name.as_str()).or(programme.map(|p| p.title.as_str())).unwrap_or(&self.item.group);
-        let text = Rect::from_min_max(pos2(area.left() + 4.0, bar.top() - 66.0), pos2(area.right() - if wide { 176.0 } else { 0.0 }, bar.top()));
+        let text = Rect::from_min_max(pos2(area.left() + 4.0, bar.top() - 66.0), pos2(area.right() - if wide { 232.0 } else { 0.0 }, bar.top()));
         let name = ui.painter().layout_job(text_job(&self.item.name, FontId::new(24.0, semibold()), Color32::WHITE, text.width(), 1));
         ui.painter().galley(text.min, name, Color32::WHITE);
         line(ui, text.translate(vec2(0.0, 33.0)), subtitle, 15.0, Color32::from_white_alpha(200));
@@ -449,44 +559,68 @@ impl PlayerScreen {
         draw(track, shown as f32 / self.length as f32, if response.hovered() || response.dragged() { 9.0 } else { 5.0 });
     }
 
-    /// Sound, subtitles and upscaling, from right to left.
+    /// Picture, subtitles, sound and volume, from right to left.
     fn menus(&mut self, ui: &mut Ui, right: egui::Pos2, outcomes: &mut Vec<Outcome>) {
+        let volume = if self.muted { 0 } else { self.settings.volume };
         let sides = [
             (icons::UPSCALE, t!("Picture", "Beeld")),
             (icons::SUBTITLES, t!("Subtitles", "Ondertiteling")),
-            (icons::SOUND, t!("Audio", "Geluid")),
+            (icons::TRACKS, t!("Audio", "Geluid")),
+            (if volume == 0 { icons::MUTED } else if volume < 50 { icons::QUIET } else { icons::SOUND }, t!("Volume", "Volume")),
         ];
-        let [upscaling, subtitles, sound] = std::array::from_fn(|i| {
+        let [picture, subtitles, sound, loudness] = std::array::from_fn(|i| {
             let (glyph, label) = sides[i];
             (self.glass_button(ui, right - vec2(i as f32 * 56.0, 0.0), 46.0, glyph, label), label)
         });
+        menu(&loudness.0, loudness.1, true, |ui| {
+            let mut value = volume;
+            let moved = slider(ui, &mut value, t!("Volume", "Volume"));
+            if value != volume {
+                self.set_volume(value);
+            }
+            if moved {
+                outcomes.push(self.keep_volume());
+            }
+            if menu_row(ui, t!("Mute", "Dempen"), self.muted) {
+                self.toggle_mute();
+            }
+            if self.settings.direct_sound {
+                note(ui, t!("With direct sound, your receiver sets the volume.", "Bij direct geluid regelt je receiver het volume."));
+            }
+        });
         let [stream, screen] = self.heights;
-        menu(&upscaling.0, upscaling.1, |ui| {
+        menu(&picture.0, picture.1, true, |ui| {
             let own = enhance::name();
             let fsr = if own.is_some() { FSR } else { BEST };
-            let current = if own.is_none() && self.upscaling == FSR { BEST } else { self.upscaling };
+            let upscaling = self.settings.upscaling;
+            let current = if own.is_none() && upscaling == FSR { BEST } else { upscaling };
             for (value, label) in own.map(|name| (BEST, name)).into_iter().chain([(fsr, "AMD FSR 1"), (OFF, t!("Off", "Uit"))]) {
                 if menu_row(ui, label, current == value) {
-                    self.upscaling = value;
+                    self.settings.upscaling = value;
                     outcomes.push(Outcome::Set("no_upscaling", value));
                 }
             }
-            ui.add_space(4.0);
-            ui.label(RichText::new(if screen > stream {
-                tf!("Makes this {}p picture sharper on your {}p screen area.", "Maakt dit {}p-beeld scherper op {}p.", stream, screen)
-            } else {
-                t!("Not needed now: the picture already has enough detail.", "Nu niet nodig: het beeld heeft al genoeg detail.").into()
-            }).size(13.0).color(Color32::from_white_alpha(170)));
-            ui.add_space(4.0);
+            if upscaling != OFF {
+                ui.add_space(8.0);
+                ui.label(t!("Upscale quality", "Kwaliteit van opschalen"));
+                if slider(ui, &mut self.settings.quality, t!("Upscale quality", "Kwaliteit van opschalen")) {
+                    outcomes.push(Outcome::Set("upscale_quality", self.settings.quality - QUALITY));
+                }
+                note(ui, &if screen > stream {
+                    tf!("From {}p to {}p. Higher is sharper and shows more detail.", "Van {}p naar {}p. Hoger is scherper en toont meer detail.", stream, screen)
+                } else {
+                    t!("Higher is sharper and shows more detail.", "Hoger is scherper en toont meer detail.").to_owned()
+                });
+            }
             ui.separator();
-            if menu_row(ui, t!("Reduce noise", "Ruis verminderen"), self.denoise) {
-                self.denoise = !self.denoise;
-                outcomes.push(Outcome::Set("denoise", self.denoise.into()));
+            if menu_row(ui, t!("Reduce noise", "Ruis verminderen"), self.settings.denoise) {
+                self.settings.denoise = !self.settings.denoise;
+                outcomes.push(Outcome::Set("denoise", self.settings.denoise.into()));
             }
         });
         let Some(player) = &self.player else { return };
         for (i, kind, (button, title)) in [(0, Tracks::Audio, sound), (1, Tracks::Subtitles, subtitles)] {
-            menu(&button, title, |ui| {
+            menu(&button, title, false, |ui| {
                 let (tracks, current) = (player.tracks(kind), player.track(kind));
                 if kind == Tracks::Subtitles {
                     if tracks.is_empty() {
@@ -495,6 +629,8 @@ impl PlayerScreen {
                     }
                     if menu_row(ui, t!("Off", "Uit"), current < 0) {
                         self.chosen[i] = Some(-1);
+                        self.settings.languages[i] = NONE.into();
+                        outcomes.push(Outcome::SetText(LANGUAGES[i], NONE.into()));
                     }
                 } else if tracks.is_empty() {
                     ui.label(t!("This stream has no sound.", "Deze stream heeft geen geluid."));
@@ -502,10 +638,152 @@ impl PlayerScreen {
                 for (id, name) in tracks {
                     if menu_row(ui, &name, id == current) {
                         self.chosen[i] = Some(id);
+                        self.settings.languages[i] = name.clone();
+                        outcomes.push(Outcome::SetText(LANGUAGES[i], name));
+                    }
+                }
+                if kind == Tracks::Subtitles {
+                    return;
+                }
+                ui.separator();
+                if menu_row(ui, t!("Direct sound", "Direct geluid"), self.settings.direct_sound) {
+                    outcomes.push(Outcome::DirectSound(!self.settings.direct_sound));
+                }
+                note(ui, t!("Sends Dolby and DTS untouched to a receiver or soundbar.", "Stuurt Dolby en DTS onbewerkt naar een receiver of soundbar."));
+                let devices = if cfg!(target_os = "android") { vec![] } else { player.sound_devices() };
+                if !devices.is_empty() {
+                    ui.separator();
+                    ui.label(t!("Play on", "Afspelen op"));
+                    let default = (String::new(), t!("Default device", "Standaardapparaat").to_owned());
+                    for (id, name) in std::iter::once(default).chain(devices) {
+                        if menu_row(ui, &name, id == self.settings.sound_device) {
+                            player.set_sound_device(&id);
+                            self.settings.sound_device = id.clone();
+                            outcomes.push(Outcome::SetText("sound_device", id));
+                        }
                     }
                 }
             });
         }
+    }
+
+    fn set_volume(&mut self, volume: i64) {
+        self.settings.volume = volume.clamp(0, 100);
+        self.muted = false;
+        self.volume_changed = Instant::now();
+    }
+
+    fn toggle_mute(&mut self) {
+        self.muted = !self.muted;
+        self.volume_changed = Instant::now();
+    }
+
+    fn keep_volume(&self) -> Outcome {
+        Outcome::Set("quieter", 100 - self.settings.volume)
+    }
+
+    /// Chooses the language from last time, once the stream shows what it has.
+    fn choose_languages(&mut self) {
+        let Some(player) = &self.player else { return };
+        for (i, kind) in [Tracks::Audio, Tracks::Subtitles].into_iter().enumerate() {
+            let wanted = &self.settings.languages[i];
+            if self.chosen[i].is_none() && !wanted.is_empty() {
+                let tracks = player.tracks(kind);
+                self.chosen[i] = if wanted == NONE { (!tracks.is_empty()).then_some(-1) } else { track_like(&tracks, wanted) };
+            }
+        }
+    }
+
+    /// The next moment of an episode to look at its picture, if it has come.
+    fn slot_now(&self) -> Option<i64> {
+        // VLC's clock only moves a few times per second.
+        let time = self.position + if self.paused { 0 } else { self.clock.elapsed().as_millis().min(400) as i64 };
+        Some(time / intro::STEP).filter(|slot| self.item.kind == Kind::Episode && self.has_played && *slot != self.slot)
+    }
+
+    /// Remembers what the picture looks like, to find the intro and the end credits.
+    fn watch(&mut self, slot: i64, look: u64, credits: bool) {
+        self.slot = slot;
+        let time = slot * intro::STEP;
+        let credits = credits && self.length > 0 && time * 100 > self.length * 85;
+        self.credits = if credits { self.credits + 1 } else { self.credits.saturating_sub(4) };
+        if let Some(place) = usize::try_from(slot).ok().filter(|s| *s < intro::LOOKS) {
+            self.looks.resize(self.looks.len().max(place + 1), 0);
+            self.looks[place] = look;
+            self.finder.add(time, look);
+        }
+    }
+
+    /// What was seen of the first minutes, when that can help to find the intro.
+    pub fn take_looks(&mut self) -> Option<Vec<u64>> {
+        let looks = std::mem::take(&mut self.looks);
+        (self.finder.found.is_none() && looks.iter().filter(|l| **l != 0).count() > 240).then_some(looks)
+    }
+
+    /// Where a button to skip the intro leads, while it plays.
+    fn intro_end(&self) -> Option<i64> {
+        let chapter = self.chapters.iter().find(|c| is_intro(&c.2)).map(|c| (c.0, c.1));
+        chapter.or(self.finder.found).filter(|(start, end)| (*start..end - 1500).contains(&self.position)).map(|(_, end)| end)
+    }
+
+    fn is_ending(&self) -> bool {
+        let left = self.length - self.position;
+        let chapter = self.chapters.iter().any(|c| is_credits(&c.2) && c.0 * 2 > self.length && self.position >= c.0);
+        // Six seconds of letters on black.
+        self.length > 0 && (chapter || self.credits >= 24 || left < 30_000.min(self.length / 10))
+    }
+
+    /// "Skip intro" and "Next episode", which stay when the other controls hide.
+    fn offers(&mut self, ui: &mut Ui, area: Rect, outcomes: &mut Vec<Outcome>) {
+        if self.error.is_some() || self.is_waiting() || self.item.kind != Kind::Episode {
+            return;
+        }
+        let (label, glyph) = if self.intro_end().is_some() {
+            (t!("Skip intro", "Intro overslaan").to_owned(), icons::FORWARD_ALL)
+        } else if self.has_next && self.is_ending() {
+            let left = (self.length - self.position + 999) / 1000;
+            let soon = self.settings.autoplay && left <= 15 && !self.paused;
+            (if soon { tf!("Next episode in {}", "Volgende aflevering over {}", left) } else { t!("Next episode", "Volgende aflevering").to_owned() }, icons::NEXT)
+        } else {
+            return;
+        };
+        let wide = area.width() > 700.0;
+        let galley = ui.painter().layout_no_wrap(label.clone(), FontId::new(17.0, semibold()), Color32::BLACK);
+        let size = vec2(galley.size().x + 74.0, 52.0);
+        let corner = area.max - if wide { vec2(32.0, 190.0) } else { vec2(18.0, 210.0) };
+        let rect = Rect::from_min_size(corner - size, size);
+        let response = ui.interact(rect, ui.scope_id().with("offer"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        ui.painter().rect_filled(rect, 26.0, if response.hovered() { Color32::WHITE } else { Color32::from_gray(232) });
+        if response.has_focus() {
+            ui.painter().rect_stroke(rect.expand(3.0), 29.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
+        }
+        ui.painter().text(rect.left_center() + vec2(30.0, 0.0), Align2::CENTER_CENTER, glyph, glyph_font(16.0), Color32::BLACK);
+        ui.painter().galley(pos2(rect.left() + 48.0, rect.center().y - galley.size().y / 2.0), galley, Color32::BLACK);
+        if response.clicked() {
+            self.take_offer(outcomes);
+        }
+    }
+
+    fn take_offer(&mut self, outcomes: &mut Vec<Outcome>) {
+        if let Some(end) = self.intro_end() {
+            self.seek(end);
+        } else if self.has_next {
+            outcomes.push(Outcome::Next);
+        }
+    }
+
+    /// Starts again at the same place, for a setting that VLC only reads at the start.
+    pub fn restart(&mut self, direct_sound: bool, vlc: &anyhow::Result<&'static Vlc>, ctx: &egui::Context) {
+        self.settings.direct_sound = direct_sound;
+        self.player = None;
+        self.texture = None;
+        self.has_played = false;
+        self.start(vlc, ctx);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.paused
     }
 
     /// Android stops drawing in the background: stop the sound too, and continue on return.
@@ -525,8 +803,9 @@ fn panel(ui: &Ui, rect: Rect, radius: f32) {
 }
 
 /// Opens above `button`, on glass.
-fn menu(button: &egui::Response, title: &str, content: impl FnOnce(&mut Ui)) {
-    egui::Popup::menu(button).align(egui::RectAlign::TOP_END).gap(12.0).width(250.0).frame(egui::Frame::NONE).show(|ui| {
+fn menu(button: &egui::Response, title: &str, stays: bool, content: impl FnOnce(&mut Ui)) {
+    let close = if stays { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
+    egui::Popup::menu(button).close_behavior(close).align(egui::RectAlign::TOP_END).gap(12.0).width(290.0).frame(egui::Frame::NONE).show(|ui| {
         let behind = ui.painter().add(egui::Shape::Noop);
         let inner = egui::Frame::new().inner_margin(14.0).show(ui, |ui| {
             ui.style_mut().visuals.override_text_color = Some(Color32::WHITE);
@@ -536,6 +815,46 @@ fn menu(button: &egui::Response, title: &str, content: impl FnOnce(&mut Ui)) {
         });
         ui.painter().set(behind, glass::shape(inner.response.rect, 20.0, Color32::from_rgba_unmultiplied(28, 28, 32, 190), 1.0));
     });
+}
+
+/// From 0 to 100. True when the viewer let go of it.
+fn slider(ui: &mut Ui, value: &mut i64, label: &str) -> bool {
+    ui.spacing_mut().slider_width = ui.available_width() - 62.0;
+    ui.spacing_mut().interact_size.y = 36.0;
+    ui.visuals_mut().selection.bg_fill = Color32::WHITE;
+    ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_white_alpha(70);
+    let response = ui.add(egui::Slider::new(value, 0..=100).suffix("%").trailing_fill(true));
+    response.widget_info(|| egui::WidgetInfo::slider(true, *value as f64, label));
+    response.drag_stopped() || (response.changed() && !response.dragged())
+}
+
+fn note(ui: &mut Ui, text: &str) {
+    // The menu's own layout would stretch the lines.
+    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| ui.label(RichText::new(text).size(13.0).color(Color32::from_white_alpha(170))));
+    ui.add_space(4.0);
+}
+
+/// Steps of the mouse wheel, as volume.
+fn wheel(ctx: &egui::Context) -> i64 {
+    ctx.input(|i| i.events.iter().map(|e| if let egui::Event::MouseWheel { delta, .. } = e { 5 * (delta.y > 0.0) as i64 - 5 * (delta.y < 0.0) as i64 } else { 0 }).sum())
+}
+
+/// The track with this name, or else one in the same language.
+fn track_like(tracks: &[(i32, String)], wanted: &str) -> Option<i32> {
+    let language = |name: &str| name.split([' ', '(']).next().unwrap_or_default().to_owned();
+    let has_language = !wanted.starts_with(|c: char| c.is_ascii_digit()) && !["Track", "Spoor"].contains(&language(wanted).as_str());
+    let exact = tracks.iter().find(|t| t.1 == wanted);
+    exact.or_else(|| tracks.iter().find(|t| has_language && language(&t.1) == language(wanted))).map(|t| t.0)
+}
+
+fn is_intro(chapter: &str) -> bool {
+    let name = chapter.trim().to_lowercase();
+    ["intro", "opening", "title sequence", "main title"].iter().any(|n| name.contains(n)) || name == "op"
+}
+
+fn is_credits(chapter: &str) -> bool {
+    let name = chapter.trim().to_lowercase();
+    !is_intro(chapter) && (["credits", "ending", "outro", "aftiteling"].iter().any(|n| name.contains(n)) || name == "ed")
 }
 
 fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
@@ -561,11 +880,44 @@ fn is_fullscreen(ctx: &egui::Context) -> bool {
 }
 
 pub fn toggle_fullscreen(ctx: &egui::Context) {
-    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!is_fullscreen(ctx)));
+    static WAS_MAXIMIZED: AtomicBool = AtomicBool::new(false);
+    let enter = !is_fullscreen(ctx);
+    // A window that is still maximized keeps room for the taskbar, so the picture would get bars.
+    if cfg!(windows) && enter {
+        WAS_MAXIMIZED.store(window::is_maximized(ctx), Ordering::Relaxed);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(false));
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(enter));
+    if !enter && WAS_MAXIMIZED.swap(false, Ordering::Relaxed) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+    }
 }
 
 pub fn leave_fullscreen(ctx: &egui::Context) {
     if is_fullscreen(ctx) {
         toggle_fullscreen(ctx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_the_language_from_last_time() {
+        let tracks = |names: &[&str]| names.iter().enumerate().map(|(i, n)| (i as i32, (*n).to_owned())).collect::<Vec<_>>();
+        let found = tracks(&["English", "Dutch (Commentary)", "Dutch", "Turkish"]);
+        assert_eq!(track_like(&found, "Dutch"), Some(2));
+        assert_eq!(track_like(&found, "Turkish (Stereo)"), Some(3));
+        assert_eq!(track_like(&found, "German"), None);
+        assert_eq!(track_like(&tracks(&["Track 1", "Track 2"]), "Track 2"), Some(1));
+        assert_eq!(track_like(&tracks(&["Track 1", "Track 2"]), "Track 3"), None);
+    }
+
+    #[test]
+    fn knows_intros_and_credits_by_their_chapter() {
+        for (name, intro, credits) in [("Intro", true, false), ("Opening Credits", true, false), ("End Credits", false, true), ("OP", true, false), ("Chapter 3", false, false)] {
+            assert_eq!((is_intro(name), is_credits(name)), (intro, credits), "{name}");
+        }
     }
 }

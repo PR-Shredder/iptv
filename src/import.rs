@@ -10,7 +10,7 @@ use std::time::Duration;
 
 static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
     ureq::Agent::config_builder()
-        .user_agent(concat!("MijnIPTV/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("PulseTv/", env!("CARGO_PKG_VERSION")))
         .timeout_connect(Some(Duration::from_secs(20)))
         .timeout_recv_response(Some(Duration::from_secs(60)))
         .build()
@@ -21,6 +21,12 @@ static HTTP: LazyLock<ureq::Agent> = LazyLock::new(|| {
 pub fn fetch(url: &str) -> Result<Box<dyn BufRead>> {
     let response = HTTP.get(url).call().map_err(describe)?;
     unpack(BufReader::new(response.into_body().into_reader()))
+}
+
+/// Where an address sends you, without going there.
+pub fn redirect(url: &str) -> Result<String> {
+    let response = HTTP.get(url).config().max_redirects(0).build().call().map_err(describe)?;
+    Ok(response.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or_default().to_owned())
 }
 
 fn unpack(mut reader: impl BufRead + 'static) -> Result<Box<dyn BufRead>> {

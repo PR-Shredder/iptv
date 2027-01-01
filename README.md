@@ -1,4 +1,4 @@
-# Mijn IPTV
+# PulseTv
 
 Een mediaspeler voor je eigen IPTV-afspeellijsten, volledig in Rust, voor Windows, macOS en Android. Eén codebase, eigen naam en vormgeving.
 
@@ -10,15 +10,20 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - Startscherm **Voor jou** met een grote afbeelding en rijen: laatst bekeken, favorieten, films, series en zenders.
 - Live-tv naast de zenderlijst, met het programma van nu en straks. Klik op het beeld voor groot beeld.
 - Een speler met zwevende glazen knoppen: 10 seconden terug of vooruit, pauze, een tijdbalk en volledig scherm.
-- Geluidsspoor en ondertiteling kiezen in de speler.
+- Geluidsspoor, ondertiteling, volume en het apparaat voor het geluid kiezen in de speler. De app onthoudt je keuze.
+- **Direct geluid** stuurt Dolby en DTS onbewerkt naar een receiver of soundbar.
+- De volgende aflevering start vanzelf. Bij de aftiteling staat er een knop om meteen door te gaan.
+- **Intro overslaan**: de app vergelijkt beelden van afleveringen die je bekijkt. Na twee afleveringen van een seizoen, elk vanaf het begin, kent hij het intro; vanaf de derde staat de knop er. Bestanden met hoofdstukken hebben hem meteen.
+- Sluit je het grote beeld, dan speelt het verder in een hoek van het scherm. Was het gepauzeerd, dan stopt het.
 - Opschalen: beeld met een lage resolutie wordt scherper vergroot met wat je videokaart zelf biedt: NVIDIA RTX Video of Intel Video Super Resolution (Windows), Apple MetalFX (macOS 13 of nieuwer). Op alle andere apparaten met AMD FSR 1; nieuwere FSR-versies hebben gegevens nodig die alleen games hebben.
+- **Kwaliteit van opschalen**: een schuif van zacht naar scherp, met meer detail en diepte.
 - Ruis verminderen, op elk apparaat.
 - Korte of volledige namen van afleveringen, te kiezen bij **Beheer**.
 - Filter op taal, als je aanbieder die in de naam of categorie zet, zoals `(TR)`, `(MULTI)` of `|DE|`.
 - Zenderlijst met zoeken (hoofdletters en accenten maken niet uit), categorieën, favorieten en recent bekeken.
 - Live-tv (HLS), films (mp4, mkv) en RTSP, afgespeeld door VLC.
 - Programmagids (XMLTV, ook gecomprimeerd) van gisteren tot en met drie dagen vooruit.
-- Films en series met poster en beschrijving. Je kijkt verder waar je gebleven was.
+- Films en series met poster en beschrijving. Je kijkt verder waar je gebleven was, ook bij series, en balkjes laten zien hoe ver je bent. De app opent waar je hem sloot.
 - Meerdere afspeellijsten en profielen. Elk profiel heeft eigen favorieten en kijkvoortgang.
 
 ## Taal
@@ -39,7 +44,7 @@ De gids ververst zichzelf bij het starten als hij ouder is dan 12 uur. De zender
 
 ## Bijwerken
 
-Bij het starten vraagt de app aan GitHub of er een nieuwere versie is. Zo ja, dan verschijnt er een balk met **Bijwerken**. Bij **Beheer** zie je welke versie je hebt en kun je zelf zoeken.
+Bij het starten vraagt de app aan GitHub of er een nieuwere versie is. Zo ja, dan verschijnt er een balk met **Bijwerken**. Op Windows kun je bij **Beheer** updates ook automatisch laten installeren. Bij **Beheer** zie je welke versie je hebt en kun je zelf zoeken.
 
 - **Windows:** de app downloadt de nieuwe versie, vervangt zichzelf en start opnieuw. De map moet beschrijfbaar zijn, dus zet hem niet in `Program Files`.
 - **macOS:** je browser downloadt de nieuwe versie. Pak hem uit en vervang de app in Programma's.
@@ -59,9 +64,9 @@ Installeer de *Build Tools for Visual Studio* met "Desktopontwikkeling met C++" 
 powershell -ExecutionPolicy Bypass -File windows\build.ps1
 ```
 
-De app staat in `target\MijnIPTV\`, met VLC in de map `libvlc` ernaast. Er is geen installatie nodig: start `mijn-iptv.exe` of zip de hele map.
+De app staat in `target\PulseTv\`, met VLC in de map `libvlc` ernaast. Er is geen installatie nodig: start `mijn-iptv.exe` of zip de hele map.
 
-Het installatieprogramma maak je daarna met [NSIS](https://nsis.sourceforge.io): `makensis -DVERSION=0.5.0 windows/setup.nsi`. Het installeert voor één gebruiker, zonder beheerdersrechten, in `%LOCALAPPDATA%\Programs\Mijn IPTV`.
+Het installatieprogramma maak je daarna met [NSIS](https://nsis.sourceforge.io): `makensis -DVERSION=0.6.0 windows/setup.nsi`. Het installeert voor één gebruiker, zonder beheerdersrechten, in `%LOCALAPPDATA%\Programs\PulseTv`.
 
 ### macOS (Apple-chip: 11 of nieuwer, Intel: 10.13 of nieuwer)
 
@@ -102,11 +107,10 @@ cargo test -- --include-ignored
 
 Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en zet de release `v<versie>` zelf online, met deze bestanden:
 
-- `MijnIPTV-setup.exe`: het installatieprogramma voor Windows
-- `MijnIPTV-windows-x64.zip`: de hele map, voor Windows zonder installatie
-- `MijnIPTV-macos.zip`: voor nieuwe installaties en updates
-- `mijn-iptv.apk`: voor nieuwe installaties en updates
-- `mijn-iptv.exe`: het programma zonder de VLC-map, voor de update
+- `PulseTv-setup.exe`: het installatieprogramma voor Windows
+- `PulseTv-windows-x64.zip`: de hele map, voor Windows zonder installatie
+- `PulseTv-macos.zip` en `PulseTv-android.apk`: voor nieuwe installaties
+- `MijnIPTV-macos.zip`, `mijn-iptv.apk` en `mijn-iptv.exe` (zonder de VLC-map): voor updates in de app, die tot versie 0.6.0 Mijn IPTV heette en onder die namen blijft zoeken
 
 Eenmalig nodig: het geheim `ANDROID_KEYSTORE_BASE64` in **Settings**, **Secrets and variables**, **Actions**, met de uitvoer van `base64 -w0 <sleutelbestand>`. Gebruik altijd **dezelfde sleutel**, anders weigert Android de update. Zet de sleutel nooit in de repo.
 
@@ -120,6 +124,10 @@ Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere 
 | Esc | Terug, of volledig scherm uit |
 | Spatie | Pauzeren of verder |
 | Pijl links, rechts | 10 seconden terug of vooruit |
+| Pijl omhoog, omlaag, muiswiel | Volume |
+| M | Dempen |
+| S | Intro overslaan, als de knop er staat |
+| N | Volgende aflevering |
 | F of F11 | Volledig scherm (in de speler) |
 
 ## Indeling
@@ -130,6 +138,7 @@ Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere 
 | `src/m3u.rs`, `xtream.rs`, `xmltv.rs` | Lezen van lijsten, accounts en gidsen |
 | `src/import.rs` | Ophalen en opslaan |
 | `src/vlc.rs` | Koppeling met libvlc |
+| `src/intro.rs` | Intro en aftiteling herkennen |
 | `src/player.rs`, `app.rs` | Afspeelscherm en de overige schermen |
 | `src/update.rs` | Nieuwe versies zoeken en installeren |
 | `src/enhance*.rs` | Ruis verminderen, en opschalen via NVIDIA, Intel of Apple |

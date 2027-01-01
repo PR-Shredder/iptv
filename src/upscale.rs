@@ -97,9 +97,26 @@ in vec2 at;
 out vec4 result;
 uniform sampler2D picture;
 uniform vec2 from;
+// From 0 to 1, and how many pixels on the screen one of the stream takes.
+uniform float strength;
+uniform float scale;
 
 vec3 pixel(ivec2 p) { return texelFetch(picture, clamp(p, ivec2(0), ivec2(from) - 1), 0).rgb; }
 float luma(vec3 c) { return c.r * 0.5 + c.g + c.b * 0.5; }
+
+// The average around a pixel, and the darkest and lightest there.
+float around(ivec2 p, float far, inout float low, inout float high) {
+    int a = max(int(far + 0.5), 1), b = max(int(far * 0.7 + 0.5), 1);
+    float sum = 0.0;
+    for (int i = 0; i < 8; i++) {
+        ivec2 o = i < 4 ? ivec2(i == 0 ? a : i == 1 ? -a : 0, i == 2 ? a : i == 3 ? -a : 0) : ivec2((i & 1) == 0 ? b : -b, i < 6 ? b : -b);
+        float l = luma(pixel(p + o));
+        low = min(low, l);
+        high = max(high, l);
+        sum += l;
+    }
+    return sum / 8.0;
+}
 
 void main() {
     ivec2 p = ivec2(at * from);
@@ -108,16 +125,26 @@ void main() {
     vec3 down = min(low, e) / max(4.0 * high, vec3(1e-4));
     vec3 up = (1.0 - max(high, e)) / min(4.0 * low - 4.0, vec3(-1e-4));
     vec3 most = max(-down, up);
-    float lobe = max(-0.1875, min(max(most.r, max(most.g, most.b)), 0.0)) * 0.87;
+    float lobe = max(-0.1875, min(max(most.r, max(most.g, most.b)), 0.0)) * (0.5 + 0.5 * strength);
     // Noise, such as compression blocks, is sharpened less.
     float bl = luma(b), dl = luma(d), el = luma(e), fl = luma(f), hl = luma(h);
     float range = max(max(max(bl, dl), max(fl, hl)), el) - min(min(min(bl, dl), min(fl, hl)), el);
     lobe *= 1.0 - 0.5 * clamp(abs(0.25 * (bl + dl + fl + hl) - el) / max(range, 1e-4), 0.0, 1.0);
-    result = vec4(clamp((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 0.0, 1.0), 1.0);
+    vec3 sharp = clamp((lobe * (b + d + f + h) + e) / (4.0 * lobe + 1.0), 0.0, 1.0);
+    // Most streams are softer than their size: bring back detail a little further away too, and some depth.
+    float darkest = el, lightest = el, unused = 0.0;
+    float fine = el - around(p, scale * 1.2, darkest, lightest);
+    float coarse = el - around(p, scale * 5.0, unused, unused);
+    // Hardly visible differences are noise.
+    fine *= smoothstep(0.006, 0.04, abs(fine));
+    float more = (fine * 1.5 + clamp(coarse, -0.25, 0.25) * 0.22) * strength;
+    float margin = (lightest - darkest) * 0.18;
+    more = clamp(el + more, darkest - margin, lightest + margin) - el;
+    result = vec4(clamp(sharp + more * 0.5, 0.0, 1.0), 1.0);
 }";
 
-/// The picture, enlarged to `rect`. Nothing when this graphics driver can't do it.
-pub fn shape(rect: Rect, texture: TextureId, from: [usize; 2]) -> Option<Shape> {
+/// The picture, enlarged to `rect` and sharpened by 0 to 1. `source` is its size in the stream. Nothing when this graphics driver can't do it.
+pub fn shape(rect: Rect, texture: TextureId, from: [usize; 2], source: [usize; 2], strength: f32) -> Option<Shape> {
     if UNAVAILABLE.load(Ordering::Relaxed) {
         return None;
     }
@@ -152,6 +179,8 @@ pub fn shape(rect: Rect, texture: TextureId, from: [usize; 2]) -> Option<Shape> 
                 gl.bind_texture(glow::TEXTURE_2D, Some(picture));
                 gl.uniform_1_i32(gl.get_uniform_location(program, "picture").as_ref(), 0);
                 gl.uniform_2_f32(gl.get_uniform_location(program, "from").as_ref(), from[0], from[1]);
+                gl.uniform_1_f32(gl.get_uniform_location(program, "strength").as_ref(), strength);
+                gl.uniform_1_f32(gl.get_uniform_location(program, "scale").as_ref(), (size[1] as f32 / source[1].max(1) as f32).max(1.0));
                 gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4);
             };
             gl.bind_framebuffer(glow::FRAMEBUFFER, Some(p.target));

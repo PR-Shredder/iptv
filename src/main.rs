@@ -3,7 +3,7 @@
 fn main() -> eframe::Result {
     mijn_iptv::app::run(eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
-            .with_title("Mijn IPTV")
+            .with_title("PulseTv")
             .with_app_id("mijn-iptv")
             .with_inner_size([1200.0, 780.0])
             .with_decorations(false)

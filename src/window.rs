@@ -14,7 +14,7 @@ pub fn has_frame(ctx: &egui::Context) -> bool {
     !cfg!(target_os = "android") && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
 }
 
-fn is_maximized(ctx: &egui::Context) -> bool {
+pub fn is_maximized(ctx: &egui::Context) -> bool {
     ctx.input(|i| i.viewport().maximized.unwrap_or(false))
 }
 

@@ -33,6 +33,6 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: MijnIPTV-android
+          name: PulseTv-android
           path: target/mijn-iptv.apk
           if-no-files-found: error

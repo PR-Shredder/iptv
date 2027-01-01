@@ -1,13 +1,14 @@
 //! Kijkt op GitHub of er een nieuwere versie is en zet die op zijn plaats.
 
-use crate::import::fetch;
+use crate::import::{fetch, redirect};
 use anyhow::{Context, Result, bail};
-use serde_json::Value;
 use std::io::Read;
 use std::path::Path;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const LATEST: &str = "https://api.github.com/repos/PR-Shredder/iptv/releases/latest";
+/// Redirects to the newest release. GitHub's API would work too, but refuses everyone on a connection after 60 questions an hour.
+const LATEST: &str = "https://github.com/PR-Shredder/iptv/releases/latest";
+const RELEASE: &str = "https://github.com/PR-Shredder/iptv/releases/tag/v";
 const DOWNLOADS: &str = "https://github.com/PR-Shredder/iptv/releases/download/";
 /// Every release must hold these files; see "Een nieuwe versie uitbrengen" in README.md.
 const FILE: &str = if cfg!(target_os = "android") {
@@ -25,19 +26,17 @@ pub struct Update {
 }
 
 pub fn check() -> Result<Option<Update>> {
-    let release = serde_json::from_reader(fetch(LATEST)?).context(t!("GitHub gave an unexpected answer.", "GitHub gaf een onverwacht antwoord."))?;
-    Ok(newer(&release, VERSION, FILE))
+    let version = release_version(&redirect(LATEST)?).context(t!("GitHub gave an unexpected answer.", "GitHub gaf een onverwacht antwoord."))?;
+    Ok(newer(&version, VERSION))
 }
 
-/// The update in a GitHub release, when it is newer than `current` and has the file for this system.
-fn newer(release: &Value, current: &str, file: &str) -> Option<Update> {
-    let version = release["tag_name"].as_str()?.trim_start_matches('v');
-    if parse(version)? <= parse(current)? {
-        return None;
-    }
-    let asset = release["assets"].as_array()?.iter().find(|a| a["name"] == file)?;
-    let url = asset["browser_download_url"].as_str().filter(|u| u.starts_with(DOWNLOADS))?;
-    Some(Update { version: version.to_owned(), url: url.to_owned() })
+/// Only accepts a release of our own repository.
+fn release_version(address: &str) -> Option<String> {
+    address.strip_prefix(RELEASE).filter(|version| parse(version).is_some()).map(str::to_owned)
+}
+
+fn newer(version: &str, current: &str) -> Option<Update> {
+    (parse(version)? > parse(current)?).then(|| Update { version: version.to_owned(), url: format!("{DOWNLOADS}v{version}/{FILE}") })
 }
 
 fn parse(version: &str) -> Option<[u32; 3]> {
@@ -85,15 +84,13 @@ mod tests {
 
     #[test]
     fn finds_only_newer_releases_from_our_own_repository() {
-        let release = |tag: &str, url: &str| serde_json::json!({"tag_name": tag, "assets": [{"name": "a.exe", "browser_download_url": url}]});
-        let ours = format!("{DOWNLOADS}v0.10.0/a.exe");
-        let found = newer(&release("v0.10.0", &ours), "0.9.1", "a.exe").unwrap();
-        assert_eq!((found.version.as_str(), &found.url), ("0.10.0", &ours));
-        assert_eq!(newer(&release("v0.10.0", &ours), "0.10.0", "a.exe"), None);
-        assert_eq!(newer(&release("v0.9.0", &ours), "0.10.0", "a.exe"), None);
-        assert_eq!(newer(&release("v0.10.0", &ours), "0.9.1", "b.apk"), None);
-        assert_eq!(newer(&release("v0.10.0", "https://elders.test/a.exe"), "0.9.1", "a.exe"), None);
-        assert_eq!(newer(&serde_json::json!({"message": "Not Found"}), "0.9.1", "a.exe"), None);
+        assert_eq!(release_version(&format!("{RELEASE}0.10.0")).as_deref(), Some("0.10.0"));
+        assert_eq!(release_version("https://elders.test/releases/tag/v0.10.0"), None);
+        assert_eq!(release_version("https://github.com/PR-Shredder/iptv/releases"), None);
+        assert_eq!(release_version(&format!("{RELEASE}1.0.0/../../x")), None);
+        assert_eq!(newer("0.10.0", "0.9.1").unwrap().url, format!("{DOWNLOADS}v0.10.0/{FILE}"));
+        assert_eq!(newer("0.10.0", "0.10.0"), None);
+        assert_eq!(newer("0.9.0", "0.10.0"), None);
     }
 
     #[test]
@@ -108,5 +105,13 @@ mod tests {
         assert_eq!(std::fs::read(&exe).unwrap(), b"MZ nieuw");
         assert_eq!(std::fs::read(dir.join("app.old")).unwrap(), b"MZ oud");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Needs the internet. Not through the API of GitHub, because that refuses busy connections (403).
+    #[test]
+    #[ignore]
+    fn finds_the_release_on_github() {
+        let found = release_version(&redirect(LATEST).unwrap());
+        assert!(found.is_some_and(|version| parse(&version) >= Some([0, 5, 1])));
     }
 }

@@ -1,24 +1,24 @@
-; Maakt het installatieprogramma. Eerst target\MijnIPTV vullen met build.ps1, dan:
-;   makensis -DVERSION=0.5.0 windows/setup.nsi
+; Maakt het installatieprogramma. Eerst target\PulseTv vullen met build.ps1, dan:
+;   makensis -DVERSION=0.6.0 windows/setup.nsi
 Unicode true
 !include MUI2.nsh
 !ifndef SOURCE
-  !define SOURCE "..\target\MijnIPTV"
+  !define SOURCE "..\target\PulseTv"
 !endif
 !ifndef OUTPUT
-  !define OUTPUT "..\target\MijnIPTV-setup.exe"
+  !define OUTPUT "..\target\PulseTv-setup.exe"
 !endif
-!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\MijnIPTV"
+!define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\PulseTv"
 
-Name "Mijn IPTV"
+Name "PulseTv"
 OutFile "${OUTPUT}"
 SetCompressor /SOLID lzma
 ; For this user only: no administrator needed, and the app can update itself there.
 RequestExecutionLevel user
-InstallDir "$LOCALAPPDATA\Programs\Mijn IPTV"
+InstallDir "$LOCALAPPDATA\Programs\PulseTv"
 VIProductVersion "${VERSION}.0"
-VIAddVersionKey ProductName "Mijn IPTV"
-VIAddVersionKey FileDescription "Mijn IPTV setup"
+VIAddVersionKey ProductName "PulseTv"
+VIAddVersionKey FileDescription "PulseTv setup"
 VIAddVersionKey FileVersion "${VERSION}"
 VIAddVersionKey ProductVersion "${VERSION}"
 VIAddVersionKey LegalCopyright ""
@@ -35,15 +35,15 @@ VIAddVersionKey LegalCopyright ""
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "Dutch"
-LangString RUNNING ${LANG_ENGLISH} "Mijn IPTV is still open. Close it and try again."
-LangString RUNNING ${LANG_DUTCH} "Mijn IPTV is nog open. Sluit de app en probeer het opnieuw."
+LangString RUNNING ${LANG_ENGLISH} "PulseTv is still open. Close it and try again."
+LangString RUNNING ${LANG_DUTCH} "PulseTv is nog open. Sluit de app en probeer het opnieuw."
 
 ; Windows does not let anyone write to a program that is running.
-!macro CLOSED
-  ${If} ${FileExists} "$INSTDIR\mijn-iptv.exe"
+!macro CLOSED DIR
+  ${If} ${FileExists} "${DIR}\mijn-iptv.exe"
     ${Do}
       ClearErrors
-      FileOpen $0 "$INSTDIR\mijn-iptv.exe" a
+      FileOpen $0 "${DIR}\mijn-iptv.exe" a
       ${IfNot} ${Errors}
         FileClose $0
         ${Break}
@@ -54,17 +54,31 @@ LangString RUNNING ${LANG_DUTCH} "Mijn IPTV is nog open. Sluit de app en probeer
   ${EndIf}
 !macroend
 
+; Until 0.6.0 the app was called Mijn IPTV and had its own folder.
+!define OLD "$LOCALAPPDATA\Programs\Mijn IPTV"
+
 Section
-  !insertmacro CLOSED
+  !insertmacro CLOSED "$INSTDIR"
+  !insertmacro CLOSED "${OLD}"
+  RMDir /r "${OLD}\libvlc"
+  Delete "${OLD}\mijn-iptv.exe"
+  Delete "${OLD}\mijn-iptv.old"
+  Delete "${OLD}\mijn-iptv.new"
+  Delete "${OLD}\icon.ico"
+  Delete "${OLD}\uninstall.exe"
+  RMDir "${OLD}"
+  Delete "$SMPROGRAMS\Mijn IPTV.lnk"
+  Delete "$DESKTOP\Mijn IPTV.lnk"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\MijnIPTV"
   RMDir /r "$INSTDIR\libvlc"
   SetOutPath "$INSTDIR"
   File "${SOURCE}\mijn-iptv.exe"
   File "icon.ico"
   File /r "${SOURCE}\libvlc"
-  CreateShortcut "$SMPROGRAMS\Mijn IPTV.lnk" "$INSTDIR\mijn-iptv.exe" "" "$INSTDIR\icon.ico"
-  CreateShortcut "$DESKTOP\Mijn IPTV.lnk" "$INSTDIR\mijn-iptv.exe" "" "$INSTDIR\icon.ico"
+  CreateShortcut "$SMPROGRAMS\PulseTv.lnk" "$INSTDIR\mijn-iptv.exe" "" "$INSTDIR\icon.ico"
+  CreateShortcut "$DESKTOP\PulseTv.lnk" "$INSTDIR\mijn-iptv.exe" "" "$INSTDIR\icon.ico"
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  WriteRegStr HKCU "${KEY}" DisplayName "Mijn IPTV"
+  WriteRegStr HKCU "${KEY}" DisplayName "PulseTv"
   WriteRegStr HKCU "${KEY}" DisplayIcon "$INSTDIR\icon.ico"
   WriteRegStr HKCU "${KEY}" UninstallString '"$INSTDIR\uninstall.exe"'
   WriteRegDWORD HKCU "${KEY}" NoModify 1
@@ -73,7 +87,7 @@ SectionEnd
 
 ; Playlists and favorites are in %LOCALAPPDATA%\mijn-iptv and stay.
 Section Uninstall
-  !insertmacro CLOSED
+  !insertmacro CLOSED "$INSTDIR"
   RMDir /r "$INSTDIR\libvlc"
   Delete "$INSTDIR\mijn-iptv.exe"
   Delete "$INSTDIR\mijn-iptv.old"
@@ -81,7 +95,7 @@ Section Uninstall
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"
-  Delete "$SMPROGRAMS\Mijn IPTV.lnk"
-  Delete "$DESKTOP\Mijn IPTV.lnk"
+  Delete "$SMPROGRAMS\PulseTv.lnk"
+  Delete "$DESKTOP\PulseTv.lnk"
   DeleteRegKey HKCU "${KEY}"
 SectionEnd

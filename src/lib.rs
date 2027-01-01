@@ -4,6 +4,7 @@ pub mod app;
 pub mod db;
 mod glass;
 pub mod import;
+mod intro;
 mod language;
 pub mod m3u;
 mod platform;

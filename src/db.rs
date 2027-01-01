@@ -1,6 +1,6 @@
 //! Datamodel en SQLite-opslag.
 
-use crate::language;
+use crate::{intro, language};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params, params_from_iter, types::Value};
 use std::collections::{HashMap, HashSet};
@@ -81,6 +81,29 @@ pub enum Filter {
     Recent,
 }
 
+/// How far something was watched, in milliseconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Watched {
+    pub position: i64,
+    pub length: i64,
+    pub at: i64,
+}
+
+impl Watched {
+    /// The last 5% counts as finished.
+    pub fn is_finished(&self) -> bool {
+        self.position * 100 >= self.length * 95
+    }
+
+    pub fn part(&self) -> f32 {
+        if self.is_finished() { 1.0 } else { self.position as f32 / self.length.max(1) as f32 }
+    }
+}
+
+fn from_bytes(bytes: &[u8]) -> Vec<u64> {
+    bytes.as_chunks().0.iter().map(|look| u64::from_le_bytes(*look)).collect()
+}
+
 pub struct Query<'a> {
     pub playlist: i64,
     pub profile: i64,
@@ -110,6 +133,7 @@ CREATE TABLE IF NOT EXISTS favorite (profile INTEGER NOT NULL, key TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS progress (profile INTEGER NOT NULL, key TEXT NOT NULL, position INTEGER NOT NULL, duration INTEGER NOT NULL,
   watched INTEGER NOT NULL, PRIMARY KEY (profile, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS look (key TEXT NOT NULL, episode TEXT NOT NULL, looks BLOB NOT NULL, PRIMARY KEY (key, episode));
 INSERT INTO profile (name) SELECT 'Me' WHERE NOT EXISTS (SELECT 1 FROM profile);
 ";
 
@@ -191,7 +215,12 @@ impl Db {
         Ok(self.0.query_row("SELECT value FROM setting WHERE name=?", [name], |r| r.get(0)).optional()?.unwrap_or(0))
     }
 
-    pub fn set_setting(&self, name: &str, value: i64) -> Result<()> {
+    /// Empty until stored.
+    pub fn text_setting(&self, name: &str) -> Result<String> {
+        Ok(self.0.query_row("SELECT CAST(value AS TEXT) FROM setting WHERE name=?", [name], |r| r.get(0)).optional()?.unwrap_or_default())
+    }
+
+    pub fn set_setting(&self, name: &str, value: impl rusqlite::ToSql) -> Result<()> {
         self.0.execute("INSERT OR REPLACE INTO setting VALUES (?,?)", params![name, value])?;
         Ok(())
     }
@@ -264,7 +293,7 @@ impl Db {
         // Ids are never reused (AUTOINCREMENT), and every key starts with one.
         let prefix = format!("{id}|");
         let tx = self.0.transaction()?;
-        for table in ["favorite", "progress"] {
+        for table in ["favorite", "progress", "look"] {
             tx.execute(&format!("DELETE FROM {table} WHERE substr(key, 1, ?)=?"), params![prefix.len() as i64, prefix])?;
         }
         for table in ["program", "item"] {
@@ -392,6 +421,44 @@ impl Db {
             .query_row("SELECT position, duration FROM progress WHERE profile=? AND key=?", params![profile, key], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?;
         Ok(found.filter(|(position, duration)| position * 100 < duration * 95).map_or(0, |(position, _)| position))
+    }
+
+    /// Everything this profile has started, by key.
+    pub fn watched(&self, profile: i64) -> Result<HashMap<String, Watched>> {
+        let rows = self.list("SELECT key, position, duration, watched FROM progress WHERE profile=? AND duration>0", [profile], |r| {
+            Ok((r.get(0)?, Watched { position: r.get(1)?, length: r.get(2)?, at: r.get(3)? }))
+        })?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// A title of this playlist, by its key.
+    pub fn item(&self, playlist: i64, key: &str) -> Result<Option<Item>> {
+        Ok(self.0.query_row(&format!("SELECT {ITEM_COLUMNS} FROM item i WHERE i.playlist=? AND i.key=? LIMIT 1"), params![playlist, key], read_item).optional()?)
+    }
+
+    /// The film or series watched last.
+    pub fn last_title(&self, playlist: i64, profile: i64) -> Result<Option<Item>> {
+        let sql = format!("SELECT {ITEM_COLUMNS} FROM item i JOIN progress x ON x.key=i.key AND x.profile=? WHERE i.playlist=? AND i.kind IN (?,?) ORDER BY x.watched DESC LIMIT 1");
+        Ok(self.0.query_row(&sql, params![profile, playlist, Kind::Movie as i64, Kind::Series as i64], read_item).optional()?)
+    }
+
+    /// The intro of a season, as looks; empty when it is not known.
+    pub fn intro(&self, season: &str) -> Result<Vec<u64>> {
+        let looks: Option<Vec<u8>> = self.0.query_row("SELECT looks FROM look WHERE key=? AND episode=''", [season], |r| r.get(0)).optional()?;
+        Ok(from_bytes(&looks.unwrap_or_default()))
+    }
+
+    /// Compares an episode with earlier ones, and keeps it for later ones while they have nothing in common.
+    pub fn learn_intro(&self, season: &str, episode: &str, looks: &[u64]) -> Result<()> {
+        let earlier = self.list("SELECT looks FROM look WHERE key=? AND episode NOT IN ('', ?) ORDER BY rowid DESC LIMIT 3", [season, episode], |r| r.get::<_, Vec<u8>>(0))?;
+        let found = earlier.iter().find_map(|other| intro::shared(looks, &from_bytes(other)));
+        let (name, looks) = found.as_ref().map_or((episode, looks), |intro| ("", intro));
+        let bytes: Vec<u8> = looks.iter().flat_map(|look| look.to_le_bytes()).collect();
+        self.0.execute("INSERT OR REPLACE INTO look VALUES (?,?,?)", params![season, name, bytes])?;
+        // Once the intro is known, the episodes are no longer needed.
+        let keep = if found.is_some() { 0 } else { 3 };
+        self.0.execute("DELETE FROM look WHERE key=?1 AND episode<>'' AND rowid NOT IN (SELECT rowid FROM look WHERE key=?1 AND episode<>'' ORDER BY rowid DESC LIMIT ?2)", params![season, keep])?;
+        Ok(())
     }
 
     pub fn save_progress(&self, profile: i64, key: &str, position: i64, duration: i64) -> Result<()> {

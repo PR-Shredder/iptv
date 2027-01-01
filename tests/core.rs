@@ -197,6 +197,38 @@ fn progress_resumes_until_finished() {
 }
 
 #[test]
+fn remembers_episodes_choices_and_intros() {
+    let mut db = open("remembers");
+    let (playlist, ..) = import_m3u(&mut db);
+    db.save_progress(1, "1|3|a", 3000, 10000).unwrap();
+    db.save_progress(1, "1|3|b", 9800, 10000).unwrap();
+    db.save_progress(1, "1|2|series", 0, 0).unwrap();
+    let watched = db.watched(1).unwrap();
+    assert_eq!(watched.len(), 2);
+    assert!((watched["1|3|a"].part() - 0.3).abs() < 0.001 && !watched["1|3|a"].is_finished() && watched["1|3|b"].is_finished());
+
+    assert_eq!(db.text_setting("audio_language").unwrap(), "");
+    db.set_setting("audio_language", "Dutch").unwrap();
+    assert_eq!(db.text_setting("audio_language").unwrap(), "Dutch");
+
+    let channel = db.find(&live(&playlist), 0, 1).unwrap().remove(0);
+    assert_eq!(db.item(playlist.id, &channel.key).unwrap().unwrap().name, channel.name);
+    assert!(db.item(playlist.id, "nothing").unwrap().is_none());
+
+    let looks = |seed: u64, count: u64| (1..=count).map(|i| (seed * 1000 + i).wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_mul(0xD1B5_4A32_D192_ED03).rotate_left(i as u32 % 64)).collect::<Vec<_>>();
+    let episode = |seed| [looks(seed, 80 + seed), looks(9, 100), looks(seed + 20, 200)].concat();
+    let season = format!("{}|2|5|1", playlist.id);
+    db.learn_intro(&season, "one", &episode(1)).unwrap();
+    assert!(db.intro(&season).unwrap().is_empty());
+    db.learn_intro(&season, "one", &episode(1)).unwrap();
+    assert!(db.intro(&season).unwrap().is_empty(), "an episode is not compared with itself");
+    db.learn_intro(&season, "two", &episode(2)).unwrap();
+    assert_eq!(db.intro(&season).unwrap(), looks(9, 100));
+    db.delete_playlist(playlist.id).unwrap();
+    assert!(db.intro(&season).unwrap().is_empty());
+}
+
+#[test]
 fn filters_on_language_also_in_an_older_database() {
     let mut db = open("language");
     let item = |name: &str, group: &str| Item { name: name.into(), group: group.into(), url: format!("http://t/{name}"), ..Default::default() };

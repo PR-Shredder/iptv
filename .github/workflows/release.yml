@@ -56,7 +56,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: MijnIPTV-*
+          pattern: PulseTv-*
           path: files
           merge-multiple: true
       - env:
@@ -66,13 +66,16 @@ jobs:
           cat > notes.md <<'EOF'
           | Device | File |
           | --- | --- |
-          | Windows, with installer | `MijnIPTV-setup.exe` |
-          | Windows, without installing | `MijnIPTV-windows-x64.zip` |
-          | Mac, Apple chip or Intel | `MijnIPTV-macos.zip` |
-          | Android | `mijn-iptv.apk` |
+          | Windows, with installer | `PulseTv-setup.exe` |
+          | Windows, without installing | `PulseTv-windows-x64.zip` |
+          | Mac, Apple chip or Intel | `PulseTv-macos.zip` |
+          | Android | `PulseTv-android.apk` |
 
-          `mijn-iptv.exe` is only for updates inside the app. It does not work on its own.
+          The files that start with `mijn-iptv` or `MijnIPTV` are only for updates inside the app. `mijn-iptv.exe` does not work on its own.
           EOF
           cd files
-          gh release create "v$VERSION" MijnIPTV-setup.exe MijnIPTV-windows-x64.zip MijnIPTV-macos.zip mijn-iptv.apk mijn-iptv.exe \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Mijn IPTV $VERSION" --notes-file ../notes.md --generate-notes
+          # The app looks for its updates under these older names.
+          cp PulseTv-macos.zip MijnIPTV-macos.zip
+          cp mijn-iptv.apk PulseTv-android.apk
+          gh release create "v$VERSION" PulseTv-setup.exe PulseTv-windows-x64.zip PulseTv-macos.zip PulseTv-android.apk MijnIPTV-macos.zip mijn-iptv.apk mijn-iptv.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PulseTv $VERSION" --notes-file ../notes.md --generate-notes
