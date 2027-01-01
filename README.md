@@ -107,7 +107,7 @@ cargo test -- --include-ignored
 
 ### Een nieuwe versie uitbrengen
 
-Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en bewaart het als release `v<versie>`. Download die bestanden en lever ze aan Daylit (dat kan nog niet met een script: ze zijn samen te groot voor één pakket). Ze komen eerst op Test; met de knop in Mijn Daylit komen ze op [pulsetv.ondaylit.nl](https://pulsetv.ondaylit.nl) en ziet iedereen de nieuwe versie. De site bewaart de nieuwste en de vorige.
+Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en bewaart het als release `v<versie>`. Download die bestanden en lever ze met `site/deliver.sh <versie> <map>` aan Daylit. Ze komen eerst op Test; met de knop in Mijn Daylit komen ze op [pulsetv.ondaylit.nl](https://pulsetv.ondaylit.nl) en ziet iedereen de nieuwe versie. De site bewaart de nieuwste en de vorige.
 
 De **webversie** staat in `web/`: een pagina en een kleine server in Rust. De server leest de lijst en geeft de video door, omdat een browser op een https-site niets van http mag laden. Er is een toegangscode nodig en adressen in het eigen netwerk worden geweigerd. Films in MKV en geluid in AC3 spelen in de meeste browsers niet. De tests draai je met `cargo test` in `web/`.
 

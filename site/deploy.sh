@@ -5,8 +5,18 @@ W=${W:-/var/www/site}
 [ -d "$W" ] || { echo "no $W in this container"; exit 1; }
 owner=$(stat -c %U:%G "$W")
 previous=$(cat "$W/version.txt" 2>/dev/null || true)
-if [ "${DAYLIT_STAGE:-}" = test ]; then
-  rm -f site/live.html
+release=
+if [ ! -f site/live.html ]; then
+  # The normal version, with its downloads.
+  release=1
+  version=$(cat site/version.txt)
+  if [ "${DAYLIT_STAGE:-}" = test ]; then
+    # On Test version.txt belongs to t.PulseTv, which would look for its own files.
+    rm site/version.txt
+    sed -i "s#<p class=\"lead\">.*#<p class=\"lead\">This is PulseTv $version as it will go live.</p>#; s#<meta name=\"description\"#<meta name=\"robots\" content=\"noindex\">\n\&#" site/index.html
+  fi
+elif [ "${DAYLIT_STAGE:-}" = test ]; then
+  rm site/live.html
   version=$(cat site/version.txt)
 else
   # t.PulseTv is only for Test. The downloads of the normal version stay as they are; only the page is new.
@@ -48,7 +58,7 @@ fi
 find site -type f ! -name version.txt | while read -r file; do install -D -m 644 "$file" "$W/${file#site/}"; done
 [ ! -f site/version.txt ] || install -m 644 site/version.txt "$W/version.txt"
 # Whoever is still downloading the previous version can finish.
-if [ "${DAYLIT_STAGE:-}" = test ]; then
+if [ -n "$release" ] || [ "${DAYLIT_STAGE:-}" = test ]; then
   for dir in "$W"/download/*/; do
     name=$(basename "$dir")
     [[ $name =~ ^[0-9.]+$ && $name != "$version" && $name != "$previous" ]] || continue
