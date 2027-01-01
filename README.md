@@ -106,7 +106,7 @@ cargo test -- --include-ignored
 
 ### Een nieuwe versie uitbrengen
 
-Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en zet de versie met `site/publish.sh` op [pulsetv.ondaylit.nl](https://pulsetv.ondaylit.nl). De site bewaart de nieuwste en de vorige versie. Een kopie komt als release `v<versie>` op GitHub. De bestanden:
+Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en bewaart het als release `v<versie>`. Download die bestanden en zet ze op [pulsetv.ondaylit.nl](https://pulsetv.ondaylit.nl) met `DAYLIT_PASSWORD=... site/publish.sh <versie> <map>`; pas dan ziet iedereen de nieuwe versie. De site bewaart de nieuwste en de vorige. De bestanden:
 
 - `PulseTv-setup.exe`: het installatieprogramma voor Windows
 - `PulseTv-windows-x64.zip`: de hele map, voor Windows zonder installatie
@@ -114,7 +114,7 @@ Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push n
 - `mijn-iptv.exe` (zonder de VLC-map): voor updates in de app op Windows
 - `MijnIPTV-macos.zip` en `mijn-iptv.apk`, alleen op GitHub: voor updates vanaf versie 0.8.0 of ouder
 
-Eenmalig nodig: het geheim `DAYLIT_PASSWORD`, met het wachtwoord voor de bestanden van de site, en het geheim `ANDROID_KEYSTORE_BASE64` in **Settings**, **Secrets and variables**, **Actions**, met de uitvoer van `base64 -w0 <sleutelbestand>`. Gebruik altijd **dezelfde sleutel**, anders weigert Android de update. Zet de sleutel nooit in de repo.
+Eenmalig nodig: het geheim `ANDROID_KEYSTORE_BASE64` in **Settings**, **Secrets and variables**, **Actions**, met de uitvoer van `base64 -w0 <sleutelbestand>`. Gebruik altijd **dezelfde sleutel**, anders weigert Android de update. Zet de sleutel nooit in de repo.
 
 Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere VLC nodig, dan moeten gebruikers het installatieprogramma opnieuw uitvoeren of de zip opnieuw uitpakken.
 
