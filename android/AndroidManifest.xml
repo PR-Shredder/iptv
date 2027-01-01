@@ -10,7 +10,7 @@
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
         <activity android:name="android.app.NativeActivity" android:exported="true" android:launchMode="singleTask"
             android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
+            android:configChanges="colorMode|touchscreen|fontWeightAdjustment|orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale|locale|layoutDirection">
             <meta-data android:name="android.app.lib_name" android:value="mijn_iptv" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

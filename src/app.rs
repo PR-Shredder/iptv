@@ -2252,6 +2252,14 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// egui only scrolls with a finger after it has seen one, so the first swipe would do nothing.
+    #[cfg(target_os = "android")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if !ctx.input(|i| i.has_touch_screen()) {
+            input.events.push(egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(0), phase: egui::TouchPhase::End, pos: egui::Pos2::ZERO, force: None });
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.handle_messages();
         let ctx = ui.ctx().clone();

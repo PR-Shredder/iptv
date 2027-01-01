@@ -48,6 +48,8 @@ fn note(ctx: &Context, change: impl FnOnce(&mut Notes)) {
 pub struct Remote {
     place: Option<Id>,
     last: Option<Id>,
+    /// The focus is only on the first thing there was, until the place to begin appears.
+    for_now: bool,
     /// The focus of every screen and menu, for coming back to it.
     places: HashMap<Id, Id>,
 }
@@ -84,6 +86,7 @@ impl Remote {
             }
             self.place = Some(place);
             self.last = None;
+            self.for_now = false;
             // What is known now still belongs to the previous screen.
             ctx.request_repaint();
             return;
@@ -94,12 +97,18 @@ impl Remote {
         let to = match (from, way) {
             (None, _) => {
                 let known = |id: Option<&Id>| id.copied().filter(|id| widgets.iter().any(|w| w.0 == *id));
-                known(self.last.as_ref()).or(known(self.places.get(&place))).or(known(notes.start.as_ref())).or(widgets.first().map(|w| w.0))
+                let meant = known(self.last.as_ref()).or(known(self.places.get(&place))).or(known(notes.start.as_ref()));
+                self.for_now = meant.is_none();
+                meant.or(widgets.first().map(|w| w.0))
             }
+            (Some(_), None) if self.for_now && widgets.iter().any(|w| Some(w.0) == notes.start) => notes.start,
             (Some((id, _)), Some(Way::Left | Way::Right)) if notes.sideways == Some(*id) => None,
             (Some((id, rect)), Some(way)) if moves => next(*id, *rect, way, &widgets),
             _ => None,
         };
+        if way.is_some() || (to.is_some() && to == notes.start) {
+            self.for_now = false;
+        }
         if let Some(id) = to {
             ctx.memory_mut(|m| m.request_focus(id));
             note(ctx, |n| n.moved = Some(id));
