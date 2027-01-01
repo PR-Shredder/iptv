@@ -22,7 +22,7 @@ jobs:
       - run: rustup update stable && rustup default stable
       - run: macos/build.sh
       - name: Test, with the VLC from the app
-        run: MIJN_IPTV_VLC="$PWD/target/Mijn IPTV.app/Contents/Resources/libvlc" cargo test -- --include-ignored
+        run: MIJN_IPTV_VLC="$PWD/target/Mijn IPTV.app/Contents/Resources/libvlc" cargo test -- --include-ignored --nocapture
       - name: Start the app
         run: |
           RUST_LOG=warn "target/Mijn IPTV.app/Contents/MacOS/mijn-iptv" > target/app.log 2>&1 &

@@ -82,7 +82,7 @@ impl Scaler {
     fn open(adapter: &IDXGIAdapter1, maker: Maker) -> Result<Self> {
         let (mut device, mut context) = (None, None);
         unsafe {
-            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+            let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
             D3D11CreateDevice(adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), flags, None, D3D11_SDK_VERSION, Some(&mut device), None, Some(&mut context))?;
         }
         let (device, context) = device.zip(context).context("no Direct3D device")?;
