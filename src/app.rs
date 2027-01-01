@@ -1441,10 +1441,9 @@ impl App {
     fn star(&self, ui: &mut Ui, rect: Rect, key: &str, actions: &mut Vec<Action>) {
         let on = self.favorites.contains(key);
         let (color, label) = if on { (GOLD, t!("Remove from favorites", "Verwijderen uit favorieten")) } else { (DIM, t!("Add to favorites", "Toevoegen aan favorieten")) };
-        let clicked = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt(key), |ui| icon_button_colored(ui, icons::STAR, label, color).clicked())
-            .inner;
-        if clicked {
+        // Lies on its card, so it must not move the next one.
+        let mut star = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(key));
+        if icon_button_colored(&mut star, icons::STAR, label, color).clicked() {
             actions.push(Action::Favorite(key.to_owned()));
         }
     }
