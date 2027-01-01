@@ -142,6 +142,8 @@ mod tests {
         assert!(recorder.step(&db, 2000 + AFTER).unwrap());
         assert_eq!(db.planned().unwrap().iter().map(|p| p.state).collect::<Vec<_>>(), [PlanState::Missed, PlanState::Waiting]);
         assert!(recorder.busy.is_empty());
+        // Windows does not remove a file that is open.
+        drop(db);
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -167,6 +169,7 @@ mod tests {
         let found = recording::list(&recorder.root, &[]);
         assert_eq!(found[0].item.name, "News 24, Late show");
         println!("{} bytes in {}", found[0].size, found[0].item.url);
+        drop(db);
         if std::env::var_os("PULSETV_KEEP").is_none() {
             std::fs::remove_dir_all(&root).unwrap();
         }
