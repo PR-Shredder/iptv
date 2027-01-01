@@ -1,5 +1,5 @@
 # Brengt een nieuwe versie uit zodra `version` in Cargo.toml op main omhoog gaat: bouwt en test alles,
-# en bewaart het als release v<versie>. Daarna zet site/publish.sh het op pulsetv.ondaylit.nl. Een push zonder nieuwe
+# en bewaart het als release v<versie>. Daarna gaat het met site/deliver.sh naar Daylit. Een push zonder nieuwe
 # versie doet niets. Mislukt er iets, dan komt er geen release: los het op en push opnieuw.
 # Eenmalig, in Settings > Secrets and variables > Actions: ANDROID_KEYSTORE_BASE64, de Android-sleutel in base64.
 name: Release
