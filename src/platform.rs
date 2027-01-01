@@ -63,6 +63,25 @@ mod android {
         env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()
     }
 
+    /// A television, or a box for one: no finger, but a remote.
+    pub fn tv() -> bool {
+        static TV: OnceLock<bool> = OnceLock::new();
+        *TV.get_or_init(|| {
+            let found = java(|env, activity| {
+                let manager = env.call_method(activity, "getPackageManager", "()Landroid/content/pm/PackageManager;", &[])?.l()?;
+                let mut has = |feature: &str| {
+                    let name = env.new_string(feature)?;
+                    env.call_method(&manager, "hasSystemFeature", "(Ljava/lang/String;)Z", &[(&name).into()])?.z()
+                };
+                Ok(has("android.software.leanback")? || has("android.hardware.type.television")? || !has("android.hardware.touchscreen")?)
+            });
+            found.unwrap_or_else(|error| {
+                log::warn!("{error}");
+                false
+            })
+        })
+    }
+
     /// While a video fills the screen: no clock and no navigation bar, and the picture turns along with the device.
     pub fn immersive(on: bool) {
         static IS_ON: AtomicBool = AtomicBool::new(false);
@@ -76,7 +95,7 @@ mod android {
                 // Both ways up, also when the phone itself is locked to one.
                 const FULL_SENSOR: i32 = 10;
                 const UNSPECIFIED: i32 = -1;
-                let orientation = if on { FULL_SENSOR } else { UNSPECIFIED };
+                let orientation = if on && !tv() { FULL_SENSOR } else { UNSPECIFIED };
                 env.call_method(activity, "setRequestedOrientation", "(I)V", &[orientation.into()])?;
                 if sdk(env)? >= 30 {
                     let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
@@ -172,6 +191,13 @@ pub fn insets(_ctx: &eframe::egui::Context) -> eframe::egui::epaint::MarginF32 {
 
 #[cfg(not(target_os = "android"))]
 pub fn immersive(_on: bool) {}
+
+/// To try the remote control on a computer.
+#[cfg(not(target_os = "android"))]
+pub fn tv() -> bool {
+    static TV: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TV.get_or_init(|| std::env::var_os("PULSETV_TV").is_some())
+}
 
 /// Where recordings are kept: a folder the viewer can find too.
 pub fn recordings_dir() -> std::path::PathBuf {

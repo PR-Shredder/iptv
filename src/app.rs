@@ -7,7 +7,7 @@ use crate::schedule;
 use crate::vlc::Vlc;
 use crate::update::{self, Update};
 use crate::xtream::{self, Info};
-use crate::{glass, import, language, platform, text, window};
+use crate::{glass, import, language, platform, remote, swipe, text, window};
 use anyhow::Result;
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use eframe::egui::{self, Align, Color32, FontFamily, FontId, Key, Layout, Rect, RichText, Sense, TextStyle, Ui, Vec2, pos2, vec2};
@@ -83,6 +83,11 @@ pub fn icon(glyph: &str) -> RichText {
 }
 
 /// Two arrows for a row that moves sideways. Returns how far to move it.
+/// What is chosen stays clear of the navigation that lies over a page, with the title of its row.
+fn under_bar(height: f32) -> egui::epaint::MarginF32 {
+    egui::epaint::MarginF32 { left: 0.0, right: 0.0, top: height + 56.0, bottom: 34.0 }
+}
+
 fn arrows(ui: &mut Ui, what: &str) -> f32 {
     let mut move_by = 0.0;
     for (glyph, label, side) in [(icons::RIGHT, t!("Forward", "Verder"), -1.0), (icons::LEFT, t!("Back", "Terug"), 1.0)] {
@@ -106,7 +111,7 @@ fn icon_button_colored(ui: &mut Ui, glyph: &str, label: &str, color: Color32) ->
     response
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug, Hash)]
 enum Tab {
     Home,
     List(Kind),
@@ -183,6 +188,8 @@ struct GuideState {
     loaded: u64,
     /// The day `programs` belongs to.
     shown: Option<NaiveDate>,
+    /// Just now, with a remote: the buttons for it get the focus.
+    chosen: bool,
 }
 
 struct Detail {
@@ -322,6 +329,7 @@ pub struct App {
     update: UpdateState,
     /// "Later" hides the bar until the next start; Beheer keeps showing the update.
     update_hidden: bool,
+    remote: remote::Remote,
 }
 
 pub fn run(options: eframe::NativeOptions) -> eframe::Result {
@@ -378,6 +386,7 @@ impl App {
             notice: None,
             update: UpdateState::Checking,
             update_hidden: false,
+            remote: Default::default(),
         };
         app.reload()?;
         app.return_to_last_place()?;
@@ -767,6 +776,7 @@ impl App {
                 self.find_recordings();
             }
             Outcome::Close => self.close_player(),
+            Outcome::Channel(steps) => self.change_channel(steps),
         }
     }
 
@@ -776,6 +786,19 @@ impl App {
         let result = self.db.set_setting(name, value).and_then(|()| self.reload());
         self.check(result);
         self.version = version;
+    }
+
+    /// Through the list or guide that the channel was chosen from.
+    fn change_channel(&mut self, steps: i32) {
+        let Some(key) = self.player.as_ref().map(|p| p.key().to_owned()) else { return };
+        let channels = match self.tab {
+            Tab::Guide => &self.guide.channels,
+            _ => &self.lists[Kind::Live as usize].items,
+        };
+        let next = channels.iter().position(|c| c.key == key).and_then(|i| channels.get(i.checked_add_signed(steps as isize)?)).cloned();
+        if let Some(channel) = next {
+            self.play(channel, None, false);
+        }
     }
 
     fn play_next(&mut self) {
@@ -929,6 +952,8 @@ impl App {
             self.detail = None;
         } else if self.docked {
             self.close_player();
+        } else if remote::active() && self.tab != Tab::Home {
+            self.go_to(Tab::Home);
         } else if cfg!(target_os = "android") {
             self.ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
@@ -1019,7 +1044,7 @@ impl App {
                 if selected {
                     ui.painter().rect_filled(rect, 19.0, TEXT);
                 }
-                if response.has_focus() {
+                if response.has_focus() && !remote::active() {
                     ui.painter().rect_stroke(rect, 19.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
                 }
                 let color = if selected { Color32::BLACK } else if response.hovered() { TEXT } else { MUTED };
@@ -1157,7 +1182,9 @@ impl App {
                 self.row(ui, ("home", i), row, margin, "", actions);
             }
             ui.add_space(bottom + 40.0);
+            remote::follow_page(ui, under_bar(top));
         });
+        swipe::to_page(ui, &output);
         self.home.scrolled = output.state.clamped_offset().y > 24.0;
     }
 
@@ -1170,7 +1197,7 @@ impl App {
             ui.label(RichText::new(row.title).size(20.0).family(semibold()));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(margin);
-                if ui.available_width() > 420.0 {
+                if ui.available_width() > 420.0 && !remote::active() {
                     move_by = arrows(ui, row.title);
                 }
                 if ui.add(egui::Button::new(RichText::new(t!("All", "Alles")).color(ACCENT)).frame(false).min_size(vec2(44.0, 40.0))).clicked() {
@@ -1187,10 +1214,11 @@ impl App {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
                 ui.add_space(margin - 6.0);
                 for item in &row.items {
-                    if row.kind == Kind::Live { self.channel_tile(ui, size, item, actions) } else { self.poster(ui, size, item, actions) }
+                    if row.kind == Kind::Live { self.channel_tile(ui, size, item, actions) } else { _ = self.poster(ui, size, item, actions) }
                 }
                 ui.add_space(margin);
             });
+            remote::follow(ui, remote::CARD);
         });
         ui.add_space(14.0);
     }
@@ -1212,9 +1240,10 @@ impl App {
     fn search_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.label(icon(icons::SEARCH).size(24.0).color(MUTED));
-            let field = egui::TextEdit::singleline(&mut self.search.text).font(FontId::new(26.0, semibold())).frame(egui::Frame::NONE).hint_text(t!("Search channels, programmes, movies and shows", "Zoek zenders, programma's, films en series"));
-            let response = ui.add_sized([ui.available_width(), 52.0], field);
-            if self.search.text.is_empty() && self.search.loaded == 0 && !cfg!(target_os = "android") {
+            let field = egui::TextEdit::singleline(&mut self.search.text).font(FontId::new(26.0, semibold())).align(egui::Align2::LEFT_CENTER).frame(egui::Frame::NONE).hint_text(t!("Search channels, programmes, movies and shows", "Zoek zenders, programma's, films en series"));
+            let width = ui.available_width();
+            let response = remote::text_field(ui, [width, 52.0], field);
+            if self.search.text.is_empty() && self.search.loaded == 0 && !cfg!(target_os = "android") && !remote::active() {
                 response.request_focus();
             }
             if response.changed() || self.search.loaded != self.version {
@@ -1226,7 +1255,7 @@ impl App {
         if self.search.text.trim().is_empty() {
             return;
         }
-        egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
+        let output = egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
             let more = ui.scope(|ui| self.found_programs(ui, actions)).inner;
             self.search.all_programs |= more;
             if self.search.rows.is_empty() && self.search.programs.is_empty() {
@@ -1236,7 +1265,9 @@ impl App {
             for (i, row) in self.search.rows.iter().enumerate() {
                 self.row(ui, ("search", i), row, 0.0, &self.search.text, actions);
             }
+            remote::follow_page(ui, under_bar(0.0));
         });
+        swipe::to_page(ui, &output);
     }
 
     fn load_list(&mut self, index: usize, kind: Kind, more: bool) {
@@ -1353,7 +1384,7 @@ impl App {
             };
             let group_width = (ui.available_width() * 0.4).min(260.0);
             let width = ui.available_width() - group_width - ui.spacing().item_spacing.x;
-            changed |= ui.add_sized([width, 40.0], text_field(&mut list.search).hint_text(hint)).changed();
+            changed |= remote::text_field(ui, [width, 40.0], text_field(&mut list.search).hint_text(hint)).changed();
             ui.style_mut().spacing.interact_size.y = 40.0;
             egui::ComboBox::from_id_salt("group")
                 .width(ui.available_width())
@@ -1365,6 +1396,7 @@ impl App {
                     for group in &list.groups {
                         changed |= ui.selectable_value(&mut list.group, Some(group.clone()), group).changed();
                     }
+                    remote::follow(ui, remote::CARD);
                 });
         });
         ui.horizontal(|ui| {
@@ -1389,6 +1421,7 @@ impl App {
                     for code in &list.languages {
                         changed |= ui.selectable_value(&mut list.language, Some(code.clone()), language::label(code)).changed();
                     }
+                    remote::follow(ui, remote::CARD);
                 });
             });
         });
@@ -1418,15 +1451,15 @@ impl App {
             for row in rows {
                 ui.horizontal(|ui| {
                     let cell = vec2(cell, height);
-                    for item in list.items.iter().skip(row * columns).take(columns) {
-                        if kind == Kind::Live {
-                            self.channel_row(ui, cell, item, actions);
-                        } else {
-                            self.poster(ui, cell, item, actions);
+                    for (i, item) in list.items.iter().enumerate().skip(row * columns).take(columns) {
+                        let response = if kind == Kind::Live { self.channel_row(ui, cell, item, actions) } else { self.poster(ui, cell, item, actions) };
+                        if i == 0 {
+                            remote::start_here(&response);
                         }
                     }
                 });
             }
+            remote::follow(ui, remote::CARD);
         });
         if need_more {
             self.load_list(index, kind, true);
@@ -1458,7 +1491,7 @@ impl App {
         });
     }
 
-    fn channel_row(&self, ui: &mut Ui, size: Vec2, item: &Item, actions: &mut Vec<Action>) {
+    fn channel_row(&self, ui: &mut Ui, size: Vec2, item: &Item, actions: &mut Vec<Action>) -> egui::Response {
         let (rect, response) = clickable(ui, size, &item.name);
         let card = rect.shrink2(vec2(0.0, 4.0));
         panel(ui, card, 12.0, if response.hovered() { RAISED } else { SURFACE });
@@ -1483,9 +1516,10 @@ impl App {
         if response.clicked() {
             actions.push(Action::Open(item.clone()));
         }
+        response
     }
 
-    fn poster(&self, ui: &mut Ui, size: Vec2, item: &Item, actions: &mut Vec<Action>) {
+    fn poster(&self, ui: &mut Ui, size: Vec2, item: &Item, actions: &mut Vec<Action>) -> egui::Response {
         let (rect, response) = clickable(ui, size, &item.name);
         let image = Rect::from_min_max(rect.min + Vec2::splat(6.0), pos2(rect.right() - 6.0, rect.bottom() - 50.0));
         // Grows a little under the pointer.
@@ -1497,7 +1531,7 @@ impl App {
         if let Some(watched) = self.watched.get(&item.key) {
             watched_bar(ui, image, *watched);
         }
-        if response.hovered() || response.has_focus() {
+        if response.hovered() || (response.has_focus() && !remote::active()) {
             ui.painter().rect_stroke(image, 12.0, egui::Stroke::new(2.0, TEXT), egui::StrokeKind::Inside);
         }
         let text = Rect::from_min_max(pos2(rect.left() + 8.0, rect.bottom() - 42.0), pos2(rect.right() - 8.0, rect.bottom()));
@@ -1511,6 +1545,7 @@ impl App {
         if response.clicked() {
             actions.push(Action::Open(item.clone()));
         }
+        response
     }
 
     fn star(&self, ui: &mut Ui, rect: Rect, key: &str, actions: &mut Vec<Action>) {
@@ -1598,7 +1633,7 @@ impl App {
             ui.style_mut().always_scroll_the_only_direction = true;
             let mut move_by = 0.0;
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
-                if wide {
+                if wide && !remote::active() {
                     ui.add_space(margin - 12.0);
                     move_by = arrows(ui, t!("episodes", "afleveringen"));
                 }
@@ -1614,6 +1649,7 @@ impl App {
                                 }
                             }
                         });
+                        remote::follow(ui, remote::CARD);
                     });
                 });
             });
@@ -1640,9 +1676,12 @@ impl App {
                     }
                     ui.add_space(margin);
                 });
+                remote::follow(ui, remote::CARD);
             });
             ui.add_space(bottom + 30.0);
+            remote::follow_page(ui, under_bar(80.0));
         });
+        swipe::to_page(ui, &scrolled);
         if wide {
             let alpha = (scrolled.state.clamped_offset().y * 0.8).min(190.0) as u8;
             ui.painter().set(shade, egui::epaint::RectShape::filled(area, 0.0, Color32::from_black_alpha(alpha)));
@@ -1682,6 +1721,7 @@ impl App {
             self.guide.shown = Some(day);
         }
 
+        let chosen = std::mem::take(&mut self.guide.chosen);
         if let Some((channel, p)) = &self.guide.selected.clone() {
             let docked = self.is_beside();
             let height = if docked { 190.0 } else if wide { 150.0 } else { 136.0 };
@@ -1708,11 +1748,15 @@ impl App {
                 paragraph(ui, &p.description, 14.0, MUTED, width, if docked { 4 } else if wide { 2 } else { 1 });
             });
             ui.scope_builder(egui::UiBuilder::new().max_rect(text).layout(Layout::top_down(Align::Max)), |ui| {
-                if play_button(ui, t!("Watch live", "Kijk live")).clicked() {
+                let watch = play_button(ui, t!("Watch live", "Kijk live"));
+                if watch.clicked() {
                     actions.push(Action::Open(channel.clone()));
                 }
                 ui.add_space(8.0 - ui.spacing().item_spacing.y);
-                self.record_button(ui, channel, p, actions);
+                let record = self.record_button(ui, channel, p, actions);
+                if chosen {
+                    record.filter(|_| p.start > now()).unwrap_or(watch).request_focus();
+                }
             });
             ui.advance_cursor_after_rect(rect);
             ui.add_space(6.0);
@@ -1767,6 +1811,9 @@ impl App {
                         let response = ui.interact(rect, ui.scope_id().with((i, p.start)), Sense::click());
                         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("{} {}, {}", time_of(p.start), p.title, channel.name)));
                         let is_now = p.start <= now() && now() < p.end;
+                        if is_now && i == first {
+                            remote::start_here(&response);
+                        }
                         panel(ui, rect, 8.0, if response.hovered() { RAISED } else { SURFACE });
                         if is_now {
                             let done = rect.with_max_x(rect.left() + rect.width() * p.part(now()));
@@ -1787,9 +1834,13 @@ impl App {
                         }
                         if response.clicked() {
                             guide.selected = Some((channel.clone(), p.clone()));
+                            // With a remote it is a long way to the buttons for it.
+                            guide.chosen = remote::active();
                         }
                     }
                 }
+                // Beside the channels and below the hours; a long programme only needs its beginning.
+                remote::follow_to(ui, egui::epaint::MarginF32 { left: side + 70.0, right: 70.0, top: HEADER + 24.0, bottom: 24.0 }, 240.0);
                 if guide.day == 0 {
                     let x = origin.x + x_of(now());
                     ui.painter().vline(x, grid.y_range(), egui::Stroke::new(2.0, ACCENT));
@@ -1830,18 +1881,20 @@ impl App {
     }
 
     /// Plans or cancels a recording; nothing for what is over.
-    fn record_button(&self, ui: &mut Ui, channel: &Item, p: &Program, actions: &mut Vec<Action>) {
+    fn record_button(&self, ui: &mut Ui, channel: &Item, p: &Program, actions: &mut Vec<Action>) -> Option<egui::Response> {
         if p.end <= now() {
-            return;
+            return None;
         }
         let (label, action) = match plan_for(&self.planned, channel, p) {
             Some(plan) if plan.state == PlanState::Busy => (t!("Stop recording", "Stop opname"), Action::CancelPlan(plan.id)),
             Some(plan) => (t!("Don't record", "Niet opnemen"), Action::CancelPlan(plan.id)),
             None => (t!("Record", "Opnemen"), Action::Plan(channel.clone(), p.clone())),
         };
-        if soft_button(ui, label).clicked() {
+        let response = soft_button(ui, label);
+        if response.clicked() {
             actions.push(action);
         }
+        Some(response)
     }
 
     /// Programmes on TV now and later.
@@ -1926,6 +1979,7 @@ impl App {
             }
             ui.add_space(8.0);
             ui.label(RichText::new(tf!("Saved in {}", "Bewaard in {}", platform::recordings_dir().display())).size(13.0).color(DIM));
+            remote::follow_page(ui, under_bar(0.0));
         });
     }
 
@@ -1968,7 +2022,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 160.0).min(320.0);
-                let field = ui.add_sized([width, 40.0], text_field(&mut self.new_profile).hint_text(t!("Name of new profile", "Naam van nieuw profiel")));
+                let field = remote::text_field(ui, [width, 40.0], text_field(&mut self.new_profile).hint_text(t!("Name of new profile", "Naam van nieuw profiel")));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let add = ui.add(egui::Button::new(t!("Add profile", "Profiel toevoegen")).min_size(vec2(0.0, 40.0))).clicked();
                 if (enter || add) && !self.new_profile.trim().is_empty() {
@@ -2026,6 +2080,7 @@ impl App {
                 actions.push(Action::Switch("no_autoplay", !on));
             }
             self.update_section(ui, actions);
+            remote::follow_page(ui, under_bar(0.0));
         });
     }
 
@@ -2125,6 +2180,7 @@ impl App {
                 }
             }
             ui.add_space(24.0);
+            remote::follow_page(ui, under_bar(0.0));
         });
     }
 
@@ -2204,12 +2260,23 @@ impl eframe::App for App {
             self.docked = false;
         }
         platform::immersive(self.player.is_some() && !self.docked);
+        // The same size on every television: 540 points high, as Android TV itself does it.
+        if platform::tv() && ctx.content_rect().height() > 620.0 {
+            ctx.set_pixels_per_point(ctx.content_rect().height() * ctx.pixels_per_point() / 540.0);
+        }
+        if ctx.input(|i| i.key_pressed(Key::BrowserBack)) && remote::back(&ctx) {
+            ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::BrowserBack));
+        }
+        let full = self.player.as_ref().filter(|_| !self.docked);
+        let place = (full.map(|p| p.key().to_owned()), self.tab, self.add.is_some(), self.detail.as_ref().map(|d| d.item.key.clone()));
+        self.remote.steer(&ctx, place, full.is_none_or(PlayerScreen::shows_controls));
         if let Some(player) = self.player.as_mut().filter(|_| !self.docked) {
             let Some(vlc) = &self.vlc else { return };
             let on_now = player.item().tvg_id.as_ref().and_then(|id| self.on_now.get(&id.to_ascii_lowercase()));
             for outcome in player.ui(ui, vlc, on_now) {
                 self.act_on(outcome);
             }
+            remote::show(&ctx);
             return;
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::BrowserBack))
@@ -2295,6 +2362,7 @@ impl eframe::App for App {
             }
         });
         self.dialogs(&ctx);
+        remote::show(&ctx);
         // Keeps "now on" and the guide current.
         ctx.request_repaint_after(std::time::Duration::from_secs(30));
     }
@@ -2348,6 +2416,10 @@ fn clickable(ui: &mut Ui, size: Vec2, label: &str) -> (Rect, egui::Response) {
 }
 
 fn focus_ring(ui: &Ui, response: &egui::Response) {
+    // remote::show draws one for everything.
+    if remote::active() {
+        return;
+    }
     if response.has_focus() {
         ui.painter().rect_stroke(response.rect.shrink(1.0), 6.0, egui::Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
     }
@@ -2643,7 +2715,7 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, password: bool) {
         let width = ui.available_width() - 96.0;
         #[cfg(not(target_os = "android"))]
         let width = ui.available_width();
-        ui.add_sized([width, 40.0], text_field(text).password(password)).labelled_by(label.id);
+        remote::text_field(ui, [width, 40.0], text_field(text).password(password)).labelled_by(label.id);
         // Android has no paste menu for this kind of interface.
         #[cfg(target_os = "android")]
         if ui.add(egui::Button::new(t!("Paste", "Plakken")).min_size(vec2(0.0, 40.0))).clicked()

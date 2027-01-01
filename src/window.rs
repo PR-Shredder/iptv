@@ -11,7 +11,7 @@ pub const BUTTONS_WIDTH: f32 = 3.0 * BUTTON + 12.0;
 
 /// Android has no window, and a full screen has no edge.
 pub fn has_frame(ctx: &egui::Context) -> bool {
-    !cfg!(target_os = "android") && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+    !crate::platform::tv() && !cfg!(target_os = "android") && !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
 }
 
 pub fn is_maximized(ctx: &egui::Context) -> bool {

@@ -10,6 +10,8 @@ pub mod m3u;
 mod platform;
 mod player;
 pub mod recording;
+mod remote;
+mod swipe;
 mod schedule;
 pub mod update;
 mod enhance;

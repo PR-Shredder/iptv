@@ -3,7 +3,7 @@
 use crate::app::{ACCENT, BADGE, FULL, bar, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
 use crate::db::{Item, Kind, Program, now};
 use crate::intro::{self, Finder};
-use crate::{enhance, glass, platform, upscale, window};
+use crate::{enhance, glass, platform, remote, upscale, window};
 use crate::vlc::{Player, State, Tracks, Vlc};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
@@ -92,6 +92,8 @@ pub enum Outcome {
     Ended,
     /// Play the next episode.
     Next,
+    /// Go this many channels further.
+    Channel(i32),
     DirectSound(bool),
     SetText(&'static str, String),
     /// Store this position and length.
@@ -281,6 +283,7 @@ impl PlayerScreen {
             let pressed = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { .. });
             i.pointer.delta() != Vec2::ZERO || i.events.iter().any(pressed)
         });
+        let remote = remote::active();
         // A finger on the buttons keeps them in view; a tap beside them is handled below.
         let visible = Instant::now() < self.controls_until;
         let active = active && (!TOUCH || visible || ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Key { .. }))));
@@ -301,6 +304,9 @@ impl PlayerScreen {
         }
 
         if !in_menu {
+            if remote {
+                self.remote_keys(&ctx, visible, &mut outcomes);
+            }
             self.keys(&ctx, &mut outcomes);
         }
         if let Some(error) = self.error.clone() {
@@ -505,7 +511,7 @@ impl PlayerScreen {
         if response.hovered() || response.has_focus() {
             ui.painter().circle_filled(center, rect.width() / 2.0, Color32::from_white_alpha(28));
         }
-        if response.has_focus() {
+        if response.has_focus() && !remote::active() {
             ui.painter().circle_stroke(center, size / 2.0 + 2.0, Stroke::new(2.0, Color32::WHITE));
         }
         // The triangle looks off-centre without a nudge.
@@ -529,6 +535,31 @@ impl PlayerScreen {
         if let Some(player) = self.player.as_ref().filter(|_| self.length > 0 && !self.is_live()) {
             self.position = ms.clamp(0, self.length);
             player.seek(self.position);
+        }
+    }
+
+    pub fn shows_controls(&self) -> bool {
+        Instant::now() < self.controls_until
+    }
+
+    /// With the buttons in view the arrows move between them. Without, they skip or change the channel, and OK only shows the buttons.
+    fn remote_keys(&mut self, ctx: &egui::Context, visible: bool, outcomes: &mut Vec<Outcome>) {
+        let mut pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
+        let [left, right, up, down] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown].map(&mut pressed);
+        if pressed(Key::MediaPlayPause) {
+            self.toggle_pause();
+        }
+        if visible {
+            if !self.paused && self.error.is_none() && pressed(Key::BrowserBack) {
+                self.hide_controls();
+            }
+            return;
+        }
+        if left || right {
+            self.seek(self.position + if left { -10_000 } else { 10_000 });
+        }
+        if (up || down) && self.is_live() && self.recording.is_none() {
+            outcomes.push(Outcome::Channel(if up { 1 } else { -1 }));
         }
     }
 
@@ -592,7 +623,9 @@ impl PlayerScreen {
         if self.error.is_none() && !self.is_waiting() {
             let (center, step) = (full.center(), if wide { 128.0 } else { 98.0 });
             let (glyph, label) = if self.paused { (icons::PLAY, t!("Play", "Afspelen")) } else { (icons::PAUSE, t!("Pause", "Pauzeren")) };
-            if self.glass_button(ui, center, 88.0, glyph, label).clicked() {
+            let button = self.glass_button(ui, center, 88.0, glyph, label);
+            remote::start_here(&button);
+            if button.clicked() {
                 self.toggle_pause();
             }
             if seekable {
@@ -668,7 +701,7 @@ impl PlayerScreen {
         {
             self.seek(value);
         }
-        draw(track, shown as f32 / self.length as f32, if response.hovered() || response.dragged() { 9.0 } else { 5.0 });
+        draw(track, shown as f32 / self.length as f32, if response.hovered() || response.dragged() || response.has_focus() { 9.0 } else { 5.0 });
     }
 
     /// Picture, subtitles, sound and volume, from right to left.
@@ -867,7 +900,7 @@ impl PlayerScreen {
         let response = ui.interact(rect, ui.scope_id().with("offer"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         ui.painter().rect_filled(rect, 26.0, if response.hovered() { Color32::WHITE } else { Color32::from_gray(232) });
-        if response.has_focus() {
+        if response.has_focus() && !remote::active() {
             ui.painter().rect_stroke(rect.expand(3.0), 29.0, Stroke::new(2.0, Color32::WHITE), egui::StrokeKind::Inside);
         }
         ui.painter().text(rect.left_center() + vec2(30.0, 0.0), Align2::CENTER_CENTER, glyph, glyph_font(16.0), Color32::BLACK);
@@ -924,7 +957,10 @@ fn menu(button: &egui::Response, title: &str, stays: bool, content: impl FnOnce(
             ui.style_mut().visuals.override_text_color = Some(Color32::WHITE);
             ui.label(RichText::new(title).size(15.0).family(semibold()));
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() * 0.5).min(360.0)).show(ui, content);
+            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() * 0.5).min(360.0)).show(ui, |ui| {
+                content(ui);
+                remote::follow(ui, remote::CARD);
+            });
         });
         ui.painter().set(behind, glass::shape(inner.response.rect, 20.0, Color32::from_rgba_unmultiplied(28, 28, 32, 190), 1.0));
     });
@@ -938,6 +974,7 @@ fn slider(ui: &mut Ui, value: &mut i64, label: &str) -> bool {
     ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_white_alpha(70);
     let response = ui.add(egui::Slider::new(value, 0..=100).suffix("%").trailing_fill(true));
     response.widget_info(|| egui::WidgetInfo::slider(true, *value as f64, label));
+    remote::keeps_sideways(&response);
     response.drag_stopped() || (response.changed() && !response.dragged())
 }
 

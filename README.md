@@ -26,6 +26,7 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - Live-tv (HLS), films (mp4, mkv) en RTSP, afgespeeld door VLC.
 - Programmagids (XMLTV, ook gecomprimeerd) van gisteren tot en met drie dagen vooruit.
 - Films en series met poster en beschrijving. Je kijkt verder waar je gebleven was, ook bij series, en balkjes laten zien hoe ver je bent. De app opent waar je hem sloot.
+- **Android TV**: PulseTv staat tussen de apps op je tv of tv-box, en je bedient alles met de afstandsbediening: pijltjes, OK en terug. Tijdens live-tv wissel je met omhoog en omlaag van zender, bij een film spring je met links en rechts 10 seconden.
 - Meerdere afspeellijsten en profielen. Elk profiel heeft eigen favorieten en kijkvoortgang.
 
 ## Taal
@@ -150,6 +151,8 @@ Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere 
 | `src/update.rs` | Nieuwe versies zoeken en installeren |
 | `src/enhance*.rs` | Ruis verminderen, en opschalen via NVIDIA, Intel of Apple |
 | `src/upscale.rs`, `glass.rs` | Opschalen met FSR 1 en matglas op de grafische kaart |
+| `src/remote.rs` | Bediening met een afstandsbediening. Op een computer te proberen met `PULSETV_TV=1` en de pijltjestoetsen |
+| `src/swipe.rs` | Vegen over rijen: omhoog en omlaag verschuift de pagina |
 | `src/platform.rs` | Verschillen tussen Windows, macOS en Android |
 | `tests/core.rs` | Tests, met een kleine nagebootste server |
 
