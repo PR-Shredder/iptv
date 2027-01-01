@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use libloading::Library;
-use std::ffi::{CString, c_char, c_int, c_uint, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
 
@@ -39,6 +39,13 @@ api! {
     media_player_get_time(Ptr) -> i64;
     media_player_set_time(Ptr, i64);
     media_player_get_length(Ptr) -> i64;
+    audio_get_track_description(Ptr) -> *mut Choice;
+    audio_get_track(Ptr) -> c_int;
+    audio_set_track(Ptr, c_int) -> c_int;
+    video_get_spu_description(Ptr) -> *mut Choice;
+    video_get_spu(Ptr) -> c_int;
+    video_set_spu(Ptr, c_int) -> c_int;
+    track_description_list_release(*mut Choice);
     video_set_callbacks(Ptr, Lock, Option<Unlock>, Display, Ptr);
     video_set_format_callbacks(Ptr, Setup, Option<Cleanup>);
 }
@@ -67,6 +74,20 @@ struct VideoTrack {
     width: c_uint,
     sar_num: c_uint,
     sar_den: c_uint,
+}
+
+/// One entry of a linked list of sound or subtitle tracks.
+#[repr(C)]
+struct Choice {
+    id: c_int,
+    name: *const c_char,
+    next: *mut Choice,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Tracks {
+    Audio,
+    Subtitles,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -144,7 +165,24 @@ unsafe fn open_library() -> Result<Library> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "android")))]
+#[cfg(target_os = "macos")]
+unsafe fn open_library() -> Result<Library> {
+    use libloading::os::unix::{Library as UnixLibrary, RTLD_GLOBAL, RTLD_NOW};
+    // Inside the app; tests and `cargo run` point to another copy.
+    let dir = match std::env::var_os("MIJN_IPTV_VLC") {
+        Some(dir) => dir.into(),
+        None => std::env::current_exe()?.parent().and_then(|p| p.parent()).context("app")?.join("Resources/libvlc"),
+    };
+    unsafe {
+        // Runs once, before VLC starts any thread.
+        std::env::set_var("VLC_PLUGIN_PATH", dir.join("plugins"));
+        // libvlc finds its core by name, so that has to be in memory already.
+        std::mem::forget(UnixLibrary::open(Some(dir.join("lib/libvlccore.dylib")), RTLD_NOW | RTLD_GLOBAL)?);
+        Ok(UnixLibrary::open(Some(dir.join("lib/libvlc.dylib")), RTLD_NOW | RTLD_GLOBAL)?.into())
+    }
+}
+
+#[cfg(not(any(windows, target_os = "android", target_os = "macos")))]
 unsafe fn open_library() -> Result<Library> {
     Ok(unsafe { Library::new("libvlc.so.5")? })
 }
@@ -170,8 +208,16 @@ unsafe extern "C" fn setup(
 ) -> c_uint {
     unsafe {
         let screen = &mut *(*opaque).cast::<Screen>();
+        // VLC 3 passes the decoder's size, such as 1920x1090, and would stretch the picture to it. The real size is in
+        // the same struct (video_format_t): width, height, x and y offset, visible width, visible height.
+        if height == width.add(1) {
+            let visible = [*width.add(4), *width.add(5)];
+            if visible.iter().zip([*width, *height]).all(|(v, size)| *v > 0 && *v <= size && size - *v <= 128) {
+                [*width, *height] = visible;
+            }
+        }
         // Every picture is copied by the processor; larger than Full HD is scaled down by VLC to keep that affordable.
-        let scale = (1920.0 / *width as f64).min(1088.0 / *height as f64).min(1.0);
+        let scale = (1920.0 / *width as f64).min(1080.0 / *height as f64).min(1.0);
         *width = (*width as f64 * scale) as c_uint;
         *height = (*height as f64 * scale) as c_uint;
         std::ptr::copy_nonoverlapping(c"RGBA".as_ptr(), chroma, 4);
@@ -246,6 +292,53 @@ impl Player {
         unsafe { (self.vlc.api.media_player_get_length)(self.player) }.max(0)
     }
 
+    /// Id and name of every track the stream has now; a live stream can add some later.
+    pub fn tracks(&self, kind: Tracks) -> Vec<(i32, String)> {
+        let api = &self.vlc.api;
+        let mut found: Vec<(i32, String)> = vec![];
+        unsafe {
+            let first = match kind {
+                Tracks::Audio => (api.audio_get_track_description)(self.player),
+                Tracks::Subtitles => (api.video_get_spu_description)(self.player),
+            };
+            let mut next = first;
+            while let Some(track) = next.as_ref() {
+                // VLC lists "off" as track -1.
+                if track.id >= 0 {
+                    let name = if track.name.is_null() { "".into() } else { CStr::from_ptr(track.name).to_string_lossy() };
+                    let name = track_name(&name, found.len() + 1);
+                    let same = found.iter().filter(|(_, n)| *n == name || n.starts_with(&format!("{name} #"))).count();
+                    found.push((track.id, if same > 0 { format!("{name} #{}", same + 1) } else { name }));
+                }
+                next = track.next;
+            }
+            if !first.is_null() {
+                (api.track_description_list_release)(first);
+            }
+        }
+        found
+    }
+
+    /// -1 when off.
+    pub fn track(&self, kind: Tracks) -> i32 {
+        unsafe {
+            match kind {
+                Tracks::Audio => (self.vlc.api.audio_get_track)(self.player),
+                Tracks::Subtitles => (self.vlc.api.video_get_spu)(self.player),
+            }
+        }
+    }
+
+    /// Does nothing while the stream does not have this track.
+    pub fn set_track(&self, kind: Tracks, id: i32) {
+        unsafe {
+            match kind {
+                Tracks::Audio => (self.vlc.api.audio_set_track)(self.player, id),
+                Tracks::Subtitles => (self.vlc.api.video_set_spu)(self.player, id),
+            };
+        }
+    }
+
     /// Width of one pixel relative to its height. Standard-definition TV is often broadcast with non-square pixels.
     pub fn pixel_aspect(&self) -> f32 {
         const VIDEO: c_int = 1;
@@ -292,5 +385,70 @@ impl Drop for Player {
                 drop(Box::from_raw(screen));
             }
         });
+    }
+}
+
+/// VLC says "Track 1 - [English]" or "Commentary - [English]"; the language is what matters.
+fn track_name(name: &str, number: usize) -> String {
+    let (title, language) = match name.rsplit_once('[') {
+        Some((title, language)) => (title.trim_end_matches([' ', '-']), language.trim_end_matches(']')),
+        None => (name, ""),
+    };
+    let is_plain = title.is_empty() || (title.split(' ').count() == 2 && title.ends_with(|c: char| c.is_ascii_digit()));
+    match (is_plain, language) {
+        (true, "") => tf!("Track {}", "Spoor {}", number),
+        (true, language) => language.to_owned(),
+        (false, "") => title.to_owned(),
+        (false, language) => format!("{language} ({title})"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{State, Tracks, Vlc, track_name};
+    use std::time::{Duration, Instant};
+
+    fn wait(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(15), "{what}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Needs VLC; run with `cargo test -- --include-ignored`.
+    #[test]
+    #[ignore]
+    fn plays_and_switches_tracks() {
+        let file = url::Url::from_file_path(std::path::absolute("tests/tracks.mp4").unwrap()).unwrap();
+        let player = Vlc::load().unwrap().play(file.as_str(), 0, || ()).unwrap();
+        wait("playing", || player.state() == State::Playing && player.time() > 0);
+        let size = std::cell::Cell::new([0; 2]);
+        wait("picture", || {
+            player.take_frame(|s, _| size.set(s));
+            size.get() != [0; 2]
+        });
+        assert_eq!(size.get(), [320, 180]);
+        for kind in [Tracks::Audio, Tracks::Subtitles] {
+            let tracks = player.tracks(kind);
+            assert_eq!(tracks.iter().map(|t| t.1.as_str()).collect::<Vec<_>>(), ["English", "Dutch"], "{kind:?}");
+            player.set_track(kind, tracks[1].0);
+            wait("switched", || player.track(kind) == tracks[1].0);
+        }
+        player.set_track(Tracks::Subtitles, -1);
+        wait("subtitles off", || player.track(Tracks::Subtitles) == -1);
+    }
+
+    #[test]
+    fn names_tracks_by_language() {
+        for (name, expected) in [
+            ("Track 1 - [English]", "English"),
+            ("Commentary - [English]", "English (Commentary)"),
+            ("Commentary", "Commentary"),
+            ("Track 2", "Track 2"),
+            ("", "Track 2"),
+        ] {
+            assert_eq!(track_name(name, 2), expected);
+        }
     }
 }

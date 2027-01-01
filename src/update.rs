@@ -10,7 +10,15 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 const LATEST: &str = "https://api.github.com/repos/PR-Shredder/iptv/releases/latest";
 const DOWNLOADS: &str = "https://github.com/PR-Shredder/iptv/releases/download/";
 /// Every release must hold these files; see "Een nieuwe versie uitbrengen" in README.md.
-const FILE: &str = if cfg!(target_os = "android") { "mijn-iptv.apk" } else { "mijn-iptv.exe" };
+const FILE: &str = if cfg!(target_os = "android") {
+    "mijn-iptv.apk"
+} else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    "MijnIPTV-macos-apple.zip"
+} else if cfg!(target_os = "macos") {
+    "MijnIPTV-macos-intel.zip"
+} else {
+    "mijn-iptv.exe"
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Update {

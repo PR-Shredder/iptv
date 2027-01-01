@@ -62,6 +62,10 @@ pub mod icons {
     pub const CLOSE: &str = "\u{f00d}";
     pub const REWIND: &str = "\u{f0e2}";
     pub const FORWARD: &str = "\u{f01e}";
+    pub const SOUND: &str = "\u{f028}";
+    pub const SUBTITLES: &str = "\u{f20a}";
+    pub const UPSCALE: &str = "\u{e2ca}";
+    pub const CHECK: &str = "\u{f00c}";
 }
 
 pub fn icon(glyph: &str) -> RichText {
@@ -381,8 +385,8 @@ impl App {
     }
 
     fn install_update(&mut self, update: Update) {
-        if cfg!(target_os = "android") {
-            // The browser downloads the APK; Android itself asks whether to install it.
+        if cfg!(any(target_os = "android", target_os = "macos")) {
+            // The browser downloads it; opening the APK or moving the new app is up to the user.
             self.ctx.open_url(egui::OpenUrl::new_tab(update.url));
         } else {
             self.update = UpdateState::Installing;
@@ -601,11 +605,15 @@ impl App {
     fn play(&mut self, item: Item, parent: Option<Item>, from_start: bool) {
         let result = if from_start { Ok(0) } else { self.db.resume_position(self.profile, &item.key) };
         let start = self.check(result);
+        let result = self.db.setting("no_upscaling");
+        let upscaling = self.check(result) == 0;
         let vlc = self.vlc.get_or_insert_with(|| {
             Vlc::load().inspect_err(|error| log::error!("{error:#}"))
         });
         self.docked = false;
-        self.player = Some(PlayerScreen::new(item, parent, start, vlc, &self.ctx));
+        // First, because closing the old player lets the screen sleep again.
+        self.player = None;
+        self.player = Some(PlayerScreen::new(item, parent, start, upscaling, vlc, &self.ctx));
     }
 
     fn save_progress(&mut self, position: i64, length: i64) {
@@ -1707,6 +1715,10 @@ impl eframe::App for App {
             for outcome in player.ui(ui, vlc, on_now) {
                 match outcome {
                     Outcome::Save(position, length) => self.save_progress(position, length),
+                    Outcome::Upscaling(on) => {
+                        let result = self.db.set_setting("no_upscaling", (!on).into());
+                        self.check(result);
+                    }
                     // A channel goes on playing next to the list.
                     Outcome::Close if matches!(self.tab, Tab::List(Kind::Live) | Tab::Guide) && self.detail.is_none() && is_wide(&ctx) => {
                         player::leave_fullscreen(&ctx);

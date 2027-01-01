@@ -98,6 +98,8 @@ pub use android::*;
 pub fn data_dir() -> PathBuf {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    } else if cfg!(target_os = "macos") {
+        std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Application Support"))
     } else {
         std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
@@ -122,5 +124,20 @@ pub fn keep_awake(on: bool) {
     unsafe { SetThreadExecutionState(if on { CONTINUOUS | SYSTEM_AND_DISPLAY_REQUIRED } else { CONTINUOUS }) };
 }
 
-#[cfg(not(any(windows, target_os = "android")))]
+/// The system's own tool; it also stops by itself when this app does.
+#[cfg(target_os = "macos")]
+pub fn keep_awake(on: bool) {
+    use std::process::{Child, Command};
+    static RUNNING: std::sync::Mutex<Option<Child>> = std::sync::Mutex::new(None);
+    let mut running = RUNNING.lock().unwrap();
+    if let Some(mut child) = running.take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if on {
+        *running = Command::new("/usr/bin/caffeinate").args(["-di", "-w", &std::process::id().to_string()]).spawn().ok();
+    }
+}
+
+#[cfg(not(any(windows, target_os = "android", target_os = "macos")))]
 pub fn keep_awake(_on: bool) {}

@@ -9,6 +9,7 @@ pub mod m3u;
 mod platform;
 mod player;
 mod update;
+mod upscale;
 mod vlc;
 mod window;
 pub mod xmltv;

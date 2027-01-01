@@ -2,8 +2,8 @@
 
 use crate::app::{ACCENT, BADGE, FULL, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
 use crate::db::{Item, Kind, Program, now};
-use crate::{glass, platform, window};
-use crate::vlc::{Player, State, Vlc};
+use crate::{glass, platform, upscale, window};
+use crate::vlc::{Player, State, Tracks, Vlc};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use std::time::{Duration, Instant};
@@ -25,16 +25,22 @@ pub struct PlayerScreen {
     has_played: bool,
     paused: bool,
     suspended: bool,
+    /// Tracks the viewer chose; kept when the stream starts again.
+    chosen: [Option<i32>; 2],
+    upscaling: bool,
+    /// Height of the picture in the stream and on the screen.
+    heights: [usize; 2],
 }
 
 pub enum Outcome {
     Close,
     /// Store this position and length.
     Save(i64, i64),
+    Upscaling(bool),
 }
 
 impl PlayerScreen {
-    pub fn new(item: Item, parent: Option<Item>, start: i64, vlc: &anyhow::Result<&'static Vlc>, ctx: &egui::Context) -> Self {
+    pub fn new(item: Item, parent: Option<Item>, start: i64, upscaling: bool, vlc: &anyhow::Result<&'static Vlc>, ctx: &egui::Context) -> Self {
         let now = Instant::now();
         let mut screen = Self {
             item,
@@ -51,6 +57,9 @@ impl PlayerScreen {
             has_played: false,
             paused: false,
             suspended: false,
+            chosen: [None; 2],
+            upscaling,
+            heights: [0; 2],
         };
         platform::keep_awake(true);
         screen.start(vlc, ctx);
@@ -154,7 +163,8 @@ impl PlayerScreen {
             let pressed = |e: &egui::Event| matches!(e, egui::Event::Key { pressed: true, .. } | egui::Event::PointerButton { .. });
             i.pointer.is_moving() || i.events.iter().any(pressed)
         });
-        if active || self.paused || self.dragging.is_some() || self.error.is_some() {
+        let in_menu = egui::Popup::is_any_open(&ctx);
+        if active || in_menu || self.paused || self.dragging.is_some() || self.error.is_some() {
             self.show_controls();
         }
         let shown = Instant::now() < self.controls_until;
@@ -167,7 +177,9 @@ impl PlayerScreen {
             ctx.set_cursor_icon(egui::CursorIcon::None);
         }
 
-        self.keys(&ctx, &mut outcomes);
+        if !in_menu {
+            self.keys(&ctx, &mut outcomes);
+        }
         if let Some(error) = self.error.clone() {
             let center = Rect::from_center_size(area.center(), vec2(320.0_f32.min(area.width()), 120.0));
             ui.scope_builder(egui::UiBuilder::new().max_rect(center), |ui| {
@@ -198,6 +210,11 @@ impl PlayerScreen {
         match player.state() {
             State::Playing | State::Paused => {
                 self.length = player.length();
+                for (kind, chosen) in [Tracks::Audio, Tracks::Subtitles].into_iter().zip(self.chosen) {
+                    if let Some(id) = chosen.filter(|id| *id != player.track(kind)) {
+                        player.set_track(kind, id);
+                    }
+                }
                 let time = player.time();
                 if time > 0 || self.texture.is_some() {
                     self.position = time;
@@ -254,6 +271,15 @@ impl PlayerScreen {
             let picture = Rect::from_center_size(area.center(), size);
             // With bars beside the picture, only the frame around it is rounded.
             let radius = if (area.size() - size).max_elem() < 4.0 { radius } else { 0.0 };
+            self.heights = [texture.resolution()[1], (picture.height() * ui.ctx().pixels_per_point()).round() as usize];
+            if self.upscaling
+                && radius == 0.0
+                && self.heights[1] > self.heights[0]
+                && let Some(shape) = upscale::shape(picture, texture.id(), texture.resolution())
+            {
+                ui.painter().add(shape);
+                return;
+            }
             ui.painter().add(RectShape::filled(picture, radius, Color32::WHITE).with_texture(texture.id(), FULL));
         }
     }
@@ -354,10 +380,13 @@ impl PlayerScreen {
         let bar = Rect::from_min_max(pos2(area.left(), area.bottom() - 44.0), area.max);
         let programme = on_now.filter(|_| self.is_live());
         let subtitle = self.parent.as_ref().map(|p| p.name.as_str()).or(programme.map(|p| p.title.as_str())).unwrap_or(&self.item.group);
-        let text = Rect::from_min_max(pos2(area.left() + 4.0, bar.top() - 66.0), pos2(area.right(), bar.top()));
+        let text = Rect::from_min_max(pos2(area.left() + 4.0, bar.top() - 66.0), pos2(area.right() - if wide { 176.0 } else { 0.0 }, bar.top()));
         let name = ui.painter().layout_job(text_job(&self.item.name, FontId::new(24.0, semibold()), Color32::WHITE, text.width(), 1));
         ui.painter().galley(text.min, name, Color32::WHITE);
         line(ui, text.translate(vec2(0.0, 33.0)), subtitle, 15.0, Color32::from_white_alpha(200));
+        if self.error.is_none() && !self.is_waiting() {
+            self.menus(ui, pos2(area.right() - 24.0, if wide { bar.top() - 38.0 } else { text.top() - 32.0 }), outcomes);
+        }
 
         if self.error.is_some() || (!seekable && !self.is_live()) {
             return;
@@ -401,6 +430,56 @@ impl PlayerScreen {
         draw(track, shown as f32 / self.length as f32, if response.hovered() || response.dragged() { 9.0 } else { 5.0 });
     }
 
+    /// Sound, subtitles and upscaling, from right to left.
+    fn menus(&mut self, ui: &mut Ui, right: egui::Pos2, outcomes: &mut Vec<Outcome>) {
+        let sides = [
+            (icons::UPSCALE, t!("Upscaling", "Opschalen")),
+            (icons::SUBTITLES, t!("Subtitles", "Ondertiteling")),
+            (icons::SOUND, t!("Audio", "Geluid")),
+        ];
+        let [upscaling, subtitles, sound] = std::array::from_fn(|i| {
+            let (glyph, label) = sides[i];
+            (self.glass_button(ui, right - vec2(i as f32 * 56.0, 0.0), 46.0, glyph, label), label)
+        });
+        let [stream, screen] = self.heights;
+        menu(&upscaling.0, upscaling.1, |ui| {
+            for (on, label) in [(true, t!("On", "Aan")), (false, t!("Off", "Uit"))] {
+                if menu_row(ui, label, self.upscaling == on) {
+                    self.upscaling = on;
+                    outcomes.push(Outcome::Upscaling(on));
+                }
+            }
+            ui.add_space(4.0);
+            ui.label(RichText::new(if screen > stream {
+                tf!("Makes this {}p picture sharper on your {}p screen area.", "Maakt dit {}p-beeld scherper op {}p.", stream, screen)
+            } else {
+                t!("Not needed now: the picture already has enough detail.", "Nu niet nodig: het beeld heeft al genoeg detail.").into()
+            }).size(13.0).color(Color32::from_white_alpha(170)));
+        });
+        let Some(player) = &self.player else { return };
+        for (i, kind, (button, title)) in [(0, Tracks::Audio, sound), (1, Tracks::Subtitles, subtitles)] {
+            menu(&button, title, |ui| {
+                let (tracks, current) = (player.tracks(kind), player.track(kind));
+                if kind == Tracks::Subtitles {
+                    if tracks.is_empty() {
+                        ui.label(t!("This stream has no subtitles.", "Deze stream heeft geen ondertiteling."));
+                        return;
+                    }
+                    if menu_row(ui, t!("Off", "Uit"), current < 0) {
+                        self.chosen[i] = Some(-1);
+                    }
+                } else if tracks.is_empty() {
+                    ui.label(t!("This stream has no sound.", "Deze stream heeft geen geluid."));
+                }
+                for (id, name) in tracks {
+                    if menu_row(ui, &name, id == current) {
+                        self.chosen[i] = Some(id);
+                    }
+                }
+            });
+        }
+    }
+
     /// Android stops drawing in the background: stop the sound too, and continue on return.
     pub fn suspend(&mut self) {
         self.suspended = self.player.take().is_some();
@@ -415,6 +494,33 @@ impl Drop for PlayerScreen {
 
 fn panel(ui: &Ui, rect: Rect, radius: f32) {
     ui.painter().add(glass::shape(rect, radius, glass_tint(), ui.opacity()));
+}
+
+/// Opens above `button`, on glass.
+fn menu(button: &egui::Response, title: &str, content: impl FnOnce(&mut Ui)) {
+    egui::Popup::menu(button).align(egui::RectAlign::TOP_END).gap(12.0).width(250.0).frame(egui::Frame::NONE).show(|ui| {
+        let behind = ui.painter().add(egui::Shape::Noop);
+        let inner = egui::Frame::new().inner_margin(14.0).show(ui, |ui| {
+            ui.style_mut().visuals.override_text_color = Some(Color32::WHITE);
+            ui.label(RichText::new(title).size(15.0).family(semibold()));
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() * 0.5).min(360.0)).show(ui, content);
+        });
+        ui.painter().set(behind, glass::shape(inner.response.rect, 20.0, Color32::from_rgba_unmultiplied(28, 28, 32, 190), 1.0));
+    });
+}
+
+fn menu_row(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
+    if response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 10.0, Color32::from_white_alpha(28));
+    }
+    if selected {
+        ui.painter().text(rect.left_center() + vec2(18.0, 0.0), Align2::CENTER_CENTER, icons::CHECK, glyph_font(14.0), Color32::WHITE);
+    }
+    line(ui, rect.with_min_x(rect.left() + 36.0).translate(vec2(0.0, 10.0)), label, 15.0, Color32::WHITE);
+    response.clicked()
 }
 
 pub fn clock(ms: i64) -> String {

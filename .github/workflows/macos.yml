@@ -1,0 +1,44 @@
+# Bouwt en test de Mac-versies. De zips staan daarna onder "Artifacts" bij de run.
+name: macOS
+on:
+  push:
+    branches: [main]
+    paths: ["src/**", "tests/**", "assets/**", "macos/**", "Cargo.*", ".github/workflows/macos.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: macos-15, kind: apple }
+          - { runner: macos-15-intel, kind: intel }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: macos/build.sh
+      - name: Test, with the VLC from the app
+        run: MIJN_IPTV_VLC="$PWD/target/Mijn IPTV.app/Contents/Resources/libvlc" cargo test -- --include-ignored
+      - name: Start the app
+        run: |
+          RUST_LOG=warn "target/Mijn IPTV.app/Contents/MacOS/mijn-iptv" > target/app.log 2>&1 &
+          sleep 12
+          screencapture -x target/screen.png || true
+          cat target/app.log
+          kill -0 $!
+          kill $!
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MijnIPTV-macos-${{ matrix.kind }}
+          path: target/MijnIPTV-macos-${{ matrix.kind }}.zip
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screen-${{ matrix.kind }}
+          path: |
+            target/screen.png
+            target/app.log

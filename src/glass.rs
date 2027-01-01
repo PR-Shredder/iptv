@@ -108,12 +108,13 @@ pub fn shape(rect: Rect, radius: f32, tint: Color32, opacity: f32) -> Shape {
     PaintCallback { rect, callback: Arc::new(CallbackFn::new(paint)) }.into()
 }
 
-unsafe fn create(gl: &glow::Context) -> Result<Program, String> {
+/// A program that fills the viewport with `fragment`.
+pub unsafe fn compile(gl: &glow::Context, fragment: &str) -> Result<glow::Program, String> {
     let header = if gl.version().is_embedded { "#version 300 es\nprecision highp float;" } else { "#version 330" };
     // SAFETY: called with the current context.
     unsafe {
         let program = gl.create_program()?;
-        for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
+        for (kind, source) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, fragment)] {
             let shader = gl.create_shader(kind)?;
             gl.shader_source(shader, &format!("{header}\n{source}"));
             gl.compile_shader(shader);
@@ -127,6 +128,14 @@ unsafe fn create(gl: &glow::Context) -> Result<Program, String> {
         if !gl.get_program_link_status(program) {
             return Err(gl.get_program_info_log(program));
         }
+        Ok(program)
+    }
+}
+
+unsafe fn create(gl: &glow::Context) -> Result<Program, String> {
+    // SAFETY: called with the current context.
+    unsafe {
+        let program = compile(gl, FRAGMENT)?;
         let texture = gl.create_texture()?;
         gl.bind_texture(glow::TEXTURE_2D, Some(texture));
         for (name, value) in [

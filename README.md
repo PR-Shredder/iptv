@@ -1,6 +1,6 @@
 # Mijn IPTV
 
-Een mediaspeler voor je eigen IPTV-afspeellijsten, volledig in Rust, voor Windows en Android. Eén codebase, eigen naam en vormgeving.
+Een mediaspeler voor je eigen IPTV-afspeellijsten, volledig in Rust, voor Windows, macOS en Android. Eén codebase, eigen naam en vormgeving.
 
 De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe waar je recht op hebt.
 
@@ -10,6 +10,8 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - Startscherm **Voor jou** met een grote afbeelding en rijen: laatst bekeken, favorieten, films, series en zenders.
 - Live-tv naast de zenderlijst, met het programma van nu en straks. Klik op het beeld voor groot beeld.
 - Een speler met zwevende glazen knoppen: 10 seconden terug of vooruit, pauze, een tijdbalk en volledig scherm.
+- Geluidsspoor en ondertiteling kiezen in de speler.
+- Opschalen: beeld met een lage resolutie wordt op de grafische kaart scherper vergroot (AMD FSR 1, werkt op elk merk).
 - Korte of volledige namen van afleveringen, te kiezen bij **Beheer**.
 - Filter op taal, als je aanbieder die in de naam of categorie zet, zoals `(TR)`, `(MULTI)` of `|DE|`.
 - Zenderlijst met zoeken (hoofdletters en accenten maken niet uit), categorieën, favorieten en recent bekeken.
@@ -39,6 +41,7 @@ De gids ververst zichzelf bij het starten als hij ouder is dan 12 uur. De zender
 Bij het starten vraagt de app aan GitHub of er een nieuwere versie is. Zo ja, dan verschijnt er een balk met **Bijwerken**. Bij **Beheer** zie je welke versie je hebt en kun je zelf zoeken.
 
 - **Windows:** de app downloadt de nieuwe versie, vervangt zichzelf en start opnieuw. De map moet beschrijfbaar zijn, dus zet hem niet in `Program Files`.
+- **macOS:** je browser downloadt de nieuwe versie. Pak hem uit en vervang de app in Programma's.
 - **Android:** je browser downloadt de nieuwe APK. Open die en bevestig de installatie.
 
 Je afspeellijsten, favorieten en voortgang blijven staan. Voor de controle gaat er alleen een gewoon verzoek naar GitHub, zonder gegevens over jou of je lijsten.
@@ -56,6 +59,17 @@ powershell -ExecutionPolicy Bypass -File windows\build.ps1
 ```
 
 De app staat in `target\MijnIPTV\`, met VLC in de map `libvlc` ernaast. Er is geen installatie nodig: start `mijn-iptv.exe` of zip de hele map.
+
+### macOS (Apple-chip: 11 of nieuwer, Intel: 10.13 of nieuwer)
+
+```bash
+xcode-select --install
+macos/build.sh
+```
+
+Dit maakt de app voor het soort Mac waarop je bouwt. GitHub bouwt en test beide soorten bij elke wijziging op `main`: zie **Actions**, **macOS**, en dan **Artifacts**. `cargo run` op een Mac heeft `MIJN_IPTV_VLC` nodig, met de map `Contents/Resources/libvlc` uit een gebouwde app.
+
+De app heeft geen handtekening van Apple, want die vraagt een betaald ontwikkelaarsaccount. De eerste keer openen gaat zo: probeer de app te openen, ga naar **Systeeminstellingen**, **Privacy en beveiliging**, en kies **Open toch**.
 
 ### Android (8.0 of nieuwer)
 
@@ -78,7 +92,7 @@ Het script ondertekent met je lokale debugsleutel. Zet voor een eigen sleutel `M
 ```bash
 sudo apt install libvlc5 vlc-plugin-base
 cargo run
-cargo test
+cargo test -- --include-ignored
 ```
 
 ### Een nieuwe versie uitbrengen
@@ -87,6 +101,7 @@ cargo test
 2. Onderteken de APK steeds met **dezelfde sleutel** (`MIJN_IPTV_KEYSTORE`). Met een andere sleutel weigert Android de update. Bewaar de sleutel buiten de repo.
 3. Maak op GitHub een release met tag `v<versie>`, bijvoorbeeld `v0.3.0`, met deze bestanden en precies deze namen:
    - `mijn-iptv.exe`: het programma zonder de VLC-map, voor de update
+   - `MijnIPTV-macos-apple.zip` en `MijnIPTV-macos-intel.zip`: voor nieuwe installaties en updates
    - `mijn-iptv.apk`: voor nieuwe installaties en updates
    - `MijnIPTV-windows-x64.zip`: de hele map, voor nieuwe installaties
 
@@ -112,7 +127,8 @@ Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere 
 | `src/vlc.rs` | Koppeling met libvlc |
 | `src/player.rs`, `app.rs` | Afspeelscherm en de overige schermen |
 | `src/update.rs` | Nieuwe versies zoeken en installeren |
-| `src/platform.rs` | Verschillen tussen Windows en Android |
+| `src/upscale.rs`, `glass.rs` | Opschalen en matglas op de grafische kaart |
+| `src/platform.rs` | Verschillen tussen Windows, macOS en Android |
 | `tests/core.rs` | Tests, met een kleine nagebootste server |
 
 ## Goed om te weten
@@ -127,6 +143,7 @@ Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere 
 
 - Video: [libvlc](https://www.videolan.org/vlc/libvlc.html), LGPL 2.1 of later. Los meegeleverd en dus te vervangen.
 - Interface: [egui](https://github.com/emilk/egui), MIT of Apache 2.0.
+- Opschalen: gebaseerd op AMD FidelityFX Super Resolution 1.0, MIT (`licenses/FSR.txt`).
 - Iconen: Font Awesome Free, lettertype onder OFL 1.1 (`licenses/FontAwesome.txt`).
 - Tekst: Open Sans, OFL 1.1.
 - Overige Rust-pakketten staan in `Cargo.toml`.
