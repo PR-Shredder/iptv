@@ -216,7 +216,7 @@ function fields() {
   for (const label of document.querySelectorAll("#add [data-for]")) {
     label.hidden = label.dataset.for !== kind;
     const input = label.querySelector("input");
-    input.required = !label.hidden && input.name !== "password";
+    input.required = !label.hidden && !["username", "password"].includes(input.name);
   }
 }
 $("#add").onchange = fields;

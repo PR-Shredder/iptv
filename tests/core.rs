@@ -198,18 +198,18 @@ fn xtream_login_channels_and_episodes() {
 }
 
 #[test]
-fn xtream_works_without_a_password() {
+fn xtream_works_without_a_login() {
     let (base, pages) = serve();
-    let page = |action: &str, json: &str| pages.lock().unwrap().insert(format!("/player_api.php?username=jan&password={action}"), json.as_bytes().to_vec());
+    let page = |action: &str, json: &str| pages.lock().unwrap().insert(format!("/player_api.php?username=&password={action}"), json.as_bytes().to_vec());
     page("", r#"{"user_info":{"auth":1}}"#);
     page("&action=get_live_streams", r#"[{"stream_id":7,"name":"Sport 1"}]"#);
     for action in ["live_categories", "vod_categories", "vod_streams", "series_categories", "series"] {
         page(&format!("&action=get_{action}"), "[]");
     }
-    let mut db = open("no-password");
-    let mut playlist = Playlist { is_xtream: true, source: base.clone(), username: "jan".into(), ..Default::default() };
+    let mut db = open("no-login");
+    let mut playlist = Playlist { is_xtream: true, source: base.clone(), ..Default::default() };
     assert_eq!(import::import_playlist(&mut db, &mut playlist).unwrap(), 1);
-    assert_eq!(db.find(&live(&playlist), 0, 10).unwrap()[0].url, format!("{base}/live/jan//7.m3u8"));
+    assert_eq!(db.find(&live(&playlist), 0, 10).unwrap()[0].url, format!("{base}/live///7.m3u8"));
 }
 
 #[test]

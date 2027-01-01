@@ -2157,7 +2157,7 @@ impl App {
                 Source::File => file_choice(ui, form, sender),
                 Source::Xtream => {
                     field(ui, t!("Server address, with port", "Serveradres, met poort"), &mut form.address, false);
-                    field(ui, t!("Username", "Gebruikersnaam"), &mut form.username, false);
+                    field(ui, t!("Username (optional)", "Gebruikersnaam (mag leeg blijven)"), &mut form.username, false);
                     field(ui, t!("Password (optional)", "Wachtwoord (mag leeg blijven)"), &mut form.password, true);
                 }
             }
@@ -2818,9 +2818,6 @@ fn new_playlist(form: &AddForm) -> Result<Playlist> {
         }
     }
     if playlist.is_xtream {
-        if form.username.trim().is_empty() {
-            anyhow::bail!(t!("Enter your username.", "Vul je gebruikersnaam in."));
-        }
         playlist.username = form.username.trim().to_owned();
         playlist.password = form.password.clone();
     }
@@ -2881,11 +2878,12 @@ mod tests {
     use super::{AddForm, Source, episode_title, new_playlist};
 
     #[test]
-    fn needs_a_username_but_no_password() {
-        let mut form = AddForm { source: Source::Xtream, address: "http://tv.example:8080".into(), ..Default::default() };
+    fn needs_an_address_but_no_login() {
+        let mut form = AddForm { source: Source::Xtream, ..Default::default() };
         assert!(new_playlist(&form).is_err());
-        form.username = "jan".into();
-        assert_eq!(new_playlist(&form).unwrap().password, "");
+        form.address = "http://tv.example:8080".into();
+        let playlist = new_playlist(&form).unwrap();
+        assert!(playlist.is_xtream && playlist.username.is_empty() && playlist.password.is_empty());
     }
 
     #[test]
