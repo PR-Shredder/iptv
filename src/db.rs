@@ -110,7 +110,7 @@ CREATE TABLE IF NOT EXISTS favorite (profile INTEGER NOT NULL, key TEXT NOT NULL
 CREATE TABLE IF NOT EXISTS progress (profile INTEGER NOT NULL, key TEXT NOT NULL, position INTEGER NOT NULL, duration INTEGER NOT NULL,
   watched INTEGER NOT NULL, PRIMARY KEY (profile, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
-INSERT INTO profile (name) SELECT 'Ik' WHERE NOT EXISTS (SELECT 1 FROM profile);
+INSERT INTO profile (name) SELECT 'Me' WHERE NOT EXISTS (SELECT 1 FROM profile);
 ";
 
 const ITEM_COLUMNS: &str = "i.key, i.kind, i.name, i.grp, i.logo, i.url, i.tvg_id, i.remote_id, i.description";

@@ -12,10 +12,10 @@ pub fn load_all(p: &Playlist) -> Result<Vec<Item>> {
     let login = call(p, "")?;
     let user = &login["user_info"];
     if text(user, "auth").as_deref() != Some("1") {
-        bail!("Inloggen mislukt. Controleer gebruikersnaam en wachtwoord.");
+        bail!(t!("Login failed. Check your username and password.", "Inloggen mislukt. Controleer gebruikersnaam en wachtwoord."));
     }
     if let Some(status) = text(user, "status").filter(|s| s != "Active") {
-        bail!("Dit account is niet actief (status: {status}).");
+        bail!(tf!("This account is not active (status: {}).", "Dit account is niet actief (status: {}).", status));
     }
     let mut items = load(p, Kind::Live, "get_live_categories", "get_live_streams", "stream_id", "stream_icon")?;
     items.extend(load(p, Kind::Movie, "get_vod_categories", "get_vod_streams", "stream_id", "stream_icon")?);
@@ -64,14 +64,14 @@ pub struct Info {
 }
 
 pub fn info(p: &Playlist, item: &Item) -> Result<Info> {
-    let id = encode(item.remote_id.as_deref().context("Deze titel heeft geen gegevens.")?);
+    let id = encode(item.remote_id.as_deref().context(t!("This title has no details.", "Deze titel heeft geen gegevens."))?);
     let series = item.kind == Kind::Series;
     let v = call(p, &if series { format!("&action=get_series_info&series_id={id}") } else { format!("&action=get_vod_info&vod_id={id}") })?;
     let i = &v["info"];
     let first = |names: &[&str]| names.iter().find_map(|name| text(i, name));
     let year = first(&["releasedate", "releaseDate", "release_date"]).and_then(|d| d.get(..4).map(str::to_owned));
     let minutes = text(i, "duration_secs").and_then(|s| s.parse::<i64>().ok()).map(|s| s / 60).filter(|m| *m > 0);
-    let length = minutes.map(|m| if m >= 60 { format!("{} u {} min", m / 60, m % 60) } else { format!("{m} min") });
+    let length = minutes.map(|m| if m >= 60 { tf!("{} h {} min", "{} u {} min", m / 60, m % 60) } else { format!("{m} min") });
     // A list of addresses, or just one.
     let backdrop = i["backdrop_path"][0].as_str().or(i["backdrop_path"].as_str());
     Ok(Info {
@@ -98,8 +98,8 @@ fn episodes(p: &Playlist, series: &Item, v: &Value) -> Vec<Item> {
             let id = text(e, "id")?;
             let mut item = Item {
                 kind: Kind::Episode,
-                name: text(e, "title").unwrap_or_else(|| format!("Aflevering {}", text(e, "episode_num").unwrap_or_default())),
-                group: format!("Seizoen {}", text(e, "season").unwrap_or_default()),
+                name: text(e, "title").unwrap_or_else(|| tf!("Episode {}", "Aflevering {}", text(e, "episode_num").unwrap_or_default())),
+                group: tf!("Season {}", "Seizoen {}", text(e, "season").unwrap_or_default()),
                 logo: text(&e["info"], "movie_image").and_then(|u| http_url(&u)).or_else(|| series.logo.clone()),
                 description: text(&e["info"], "plot"),
                 url: stream_url(p, "series", &id, &text(e, "container_extension").unwrap_or("mp4".into())),
@@ -118,7 +118,7 @@ pub fn epg_url(p: &Playlist) -> String {
 
 fn call(p: &Playlist, action: &str) -> Result<Value> {
     let reader = fetch(&format!("{}/player_api.php?{}{action}", p.source, credentials(p)))?;
-    serde_json::from_reader(reader).context("De server gaf een onverwacht antwoord. Is dit een Xtream Codes-server?")
+    serde_json::from_reader(reader).context(t!("The server gave an unexpected answer. Is this an Xtream Codes server?", "De server gaf een onverwacht antwoord. Is dit een Xtream Codes-server?"))
 }
 
 fn encode(text: &str) -> String {

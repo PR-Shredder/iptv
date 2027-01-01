@@ -30,11 +30,11 @@ fn unpack(mut reader: impl BufRead + 'static) -> Result<Box<dyn BufRead>> {
 
 fn describe(error: ureq::Error) -> anyhow::Error {
     match error {
-        ureq::Error::StatusCode(code) => anyhow::anyhow!("De server gaf een fout terug ({code})."),
-        ureq::Error::Timeout(_) => anyhow::anyhow!("De server reageert niet op tijd."),
+        ureq::Error::StatusCode(code) => anyhow::anyhow!(tf!("The server returned an error ({}).", "De server gaf een fout terug ({}).", code)),
+        ureq::Error::Timeout(_) => anyhow::anyhow!(t!("The server did not respond in time.", "De server reageert niet op tijd.")),
         other => {
             log::warn!("{other}");
-            anyhow::anyhow!("De server is niet bereikbaar. Controleer het adres en je verbinding.")
+            anyhow::anyhow!(t!("The server can't be reached. Check the address and your connection.", "De server is niet bereikbaar. Controleer het adres en je verbinding."))
         }
     }
 }
@@ -44,7 +44,7 @@ pub fn normalize_url(text: &str) -> Result<String> {
     let text = text.trim().trim_end_matches('/');
     let text = if text.contains("://") { text.to_owned() } else { format!("http://{text}") };
     if m3u::http_url(&text).is_none() {
-        bail!("Dit is geen geldig http- of https-adres.");
+        bail!(t!("This is not a valid http or https address.", "Dit is geen geldig http- of https-adres."));
     }
     Ok(text)
 }
@@ -78,7 +78,7 @@ pub fn import_playlist(db: &mut Db, p: &mut Playlist) -> Result<usize> {
         items
     };
     if items.is_empty() {
-        bail!("Er zijn geen zenders of video's gevonden in deze afspeellijst.");
+        bail!(t!("No channels or videos were found in this playlist.", "Er zijn geen zenders of video's gevonden in deze afspeellijst."));
     }
     p.refreshed = now();
     db.save_playlist(p, &items)?;

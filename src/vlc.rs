@@ -91,12 +91,12 @@ impl Vlc {
     /// Never unloaded: libvlc's own threads and plugins may outlive a player.
     pub fn load() -> Result<&'static Self> {
         unsafe {
-            let library = open_library().context("De videobibliotheek (libvlc) is niet gevonden.")?;
-            let api = Api::load(library).context("Deze versie van libvlc wordt niet ondersteund.")?;
+            let library = open_library().context(t!("The video library (libvlc) was not found.", "De videobibliotheek (libvlc) is niet gevonden."))?;
+            let api = Api::load(library).context(t!("This version of libvlc is not supported.", "Deze versie van libvlc wordt niet ondersteund."))?;
             let args = [c"--quiet", c"--no-video-title-show", c"--network-caching=1500"].map(|a| a.as_ptr());
             let instance = (api.new)(args.len() as c_int, args.as_ptr());
             if instance.is_null() {
-                bail!("De videobibliotheek (libvlc) kon niet starten.");
+                bail!(t!("The video library (libvlc) could not start.", "De videobibliotheek (libvlc) kon niet starten."));
             }
             (api.set_user_agent)(instance, c"Mijn IPTV".as_ptr(), concat!("MijnIPTV/", env!("CARGO_PKG_VERSION"), "\0").as_ptr().cast());
             Ok(Box::leak(Box::new(Self { api, instance })))

@@ -1,39 +1,39 @@
 //! Herkent de taal die aanbieders in namen zetten, zoals "Dune (TR)", "|DE| Filme" of "NL: Nieuws".
 
-/// Code, Dutch name, and the spellings providers use for it.
-const LANGUAGES: &[(&str, &str, &[&str])] = &[
-    ("MULTI", "Meertalig", &["MULTI", "MULTISUB", "MULTISUBS", "MULTILANG"]),
-    ("NL", "Nederlands", &["NL", "NLD", "DUTCH", "NEDERLANDS", "NEDERLAND", "NETHERLANDS"]),
-    ("BE", "België", &["BE", "BEL", "BELGIUM", "BELGIE"]),
-    ("DE", "Duits", &["DE", "GER", "DEU", "GERMAN", "GERMANY", "DEUTSCH", "DEUTSCHLAND"]),
-    ("TR", "Turks", &["TR", "TUR", "TURK", "TURKISH", "TURKEY", "TURKIYE", "TÜRK", "TÜRKIYE", "TÜRKİYE"]),
-    ("EN", "Engels", &["EN", "ENG", "UK", "GB", "US", "USA", "ENGLISH"]),
-    ("FR", "Frans", &["FR", "FRA", "FRE", "VF", "VOSTFR", "FRENCH", "FRANCE"]),
-    ("ES", "Spaans", &["ES", "ESP", "SPA", "LAT", "LATINO", "SPANISH", "SPAIN"]),
-    ("IT", "Italiaans", &["IT", "ITA", "ITALIAN", "ITALY"]),
-    ("PT", "Portugees", &["PT", "POR", "BR", "PORTUGUESE", "PORTUGAL", "BRAZIL"]),
-    ("PL", "Pools", &["PL", "POL", "POLISH", "POLAND"]),
-    ("AR", "Arabisch", &["AR", "ARA", "ARAB", "ARABIC"]),
-    ("RU", "Russisch", &["RU", "RUS", "RUSSIAN", "RUSSIA"]),
-    ("UA", "Oekraïens", &["UA", "UKR", "UKRAINE"]),
-    ("RO", "Roemeens", &["RO", "ROM", "ROU", "ROMANIA"]),
-    ("BG", "Bulgaars", &["BG", "BUL", "BULGARIA"]),
-    ("GR", "Grieks", &["GR", "GRE", "GREEK", "GREECE"]),
-    ("AL", "Albanees", &["AL", "ALB", "ALBANIA"]),
-    ("EXYU", "Ex-Joegoslavië", &["EXYU", "YU", "HR", "RS", "SRB", "CRO", "BIH", "SRP"]),
-    ("HU", "Hongaars", &["HU", "HUN", "HUNGARY"]),
-    ("CZ", "Tsjechisch", &["CZ", "CZE", "SK", "CZECH"]),
-    ("SE", "Zweeds", &["SE", "SWE", "SV", "SWEDEN", "SWEDISH"]),
-    ("NO", "Noors", &["NO", "NOR", "NORWAY"]),
-    ("DK", "Deens", &["DK", "DAN", "DEN", "DENMARK", "DANISH"]),
-    ("FI", "Fins", &["FI", "FIN", "FINLAND"]),
-    ("IN", "Indiaas", &["IN", "IND", "HINDI", "INDIA"]),
-    ("IR", "Perzisch", &["IR", "FA", "PERSIAN", "IRAN"]),
-    ("KU", "Koerdisch", &["KU", "KURD", "KURDISH"]),
-    ("IL", "Hebreeuws", &["IL", "HEB", "HEBREW"]),
-    ("JP", "Japans", &["JP", "JPN", "JAPANESE"]),
-    ("KR", "Koreaans", &["KR", "KOR", "KOREAN"]),
-    ("CN", "Chinees", &["CN", "CHN", "CHINESE"]),
+/// Code, English and Dutch name, and the spellings providers use for it.
+const LANGUAGES: &[(&str, &str, &str, &[&str])] = &[
+    ("MULTI", "Multilingual", "Meertalig", &["MULTI", "MULTISUB", "MULTISUBS", "MULTILANG"]),
+    ("NL", "Dutch", "Nederlands", &["NL", "NLD", "DUTCH", "NEDERLANDS", "NEDERLAND", "NETHERLANDS"]),
+    ("BE", "Belgium", "België", &["BE", "BEL", "BELGIUM", "BELGIE"]),
+    ("DE", "German", "Duits", &["DE", "GER", "DEU", "GERMAN", "GERMANY", "DEUTSCH", "DEUTSCHLAND"]),
+    ("TR", "Turkish", "Turks", &["TR", "TUR", "TURK", "TURKISH", "TURKEY", "TURKIYE", "TÜRK", "TÜRKIYE", "TÜRKİYE"]),
+    ("EN", "English", "Engels", &["EN", "ENG", "UK", "GB", "US", "USA", "ENGLISH"]),
+    ("FR", "French", "Frans", &["FR", "FRA", "FRE", "VF", "VOSTFR", "FRENCH", "FRANCE"]),
+    ("ES", "Spanish", "Spaans", &["ES", "ESP", "SPA", "LAT", "LATINO", "SPANISH", "SPAIN"]),
+    ("IT", "Italian", "Italiaans", &["IT", "ITA", "ITALIAN", "ITALY"]),
+    ("PT", "Portuguese", "Portugees", &["PT", "POR", "BR", "PORTUGUESE", "PORTUGAL", "BRAZIL"]),
+    ("PL", "Polish", "Pools", &["PL", "POL", "POLISH", "POLAND"]),
+    ("AR", "Arabic", "Arabisch", &["AR", "ARA", "ARAB", "ARABIC"]),
+    ("RU", "Russian", "Russisch", &["RU", "RUS", "RUSSIAN", "RUSSIA"]),
+    ("UA", "Ukrainian", "Oekraïens", &["UA", "UKR", "UKRAINE"]),
+    ("RO", "Romanian", "Roemeens", &["RO", "ROM", "ROU", "ROMANIA"]),
+    ("BG", "Bulgarian", "Bulgaars", &["BG", "BUL", "BULGARIA"]),
+    ("GR", "Greek", "Grieks", &["GR", "GRE", "GREEK", "GREECE"]),
+    ("AL", "Albanian", "Albanees", &["AL", "ALB", "ALBANIA"]),
+    ("EXYU", "Ex-Yugoslavia", "Ex-Joegoslavië", &["EXYU", "YU", "HR", "RS", "SRB", "CRO", "BIH", "SRP"]),
+    ("HU", "Hungarian", "Hongaars", &["HU", "HUN", "HUNGARY"]),
+    ("CZ", "Czech", "Tsjechisch", &["CZ", "CZE", "SK", "CZECH"]),
+    ("SE", "Swedish", "Zweeds", &["SE", "SWE", "SV", "SWEDEN", "SWEDISH"]),
+    ("NO", "Norwegian", "Noors", &["NO", "NOR", "NORWAY"]),
+    ("DK", "Danish", "Deens", &["DK", "DAN", "DEN", "DENMARK", "DANISH"]),
+    ("FI", "Finnish", "Fins", &["FI", "FIN", "FINLAND"]),
+    ("IN", "Indian", "Indiaas", &["IN", "IND", "HINDI", "INDIA"]),
+    ("IR", "Persian", "Perzisch", &["IR", "FA", "PERSIAN", "IRAN"]),
+    ("KU", "Kurdish", "Koerdisch", &["KU", "KURD", "KURDISH"]),
+    ("IL", "Hebrew", "Hebreeuws", &["IL", "HEB", "HEBREW"]),
+    ("JP", "Japanese", "Japans", &["JP", "JPN", "JAPANESE"]),
+    ("KR", "Korean", "Koreaans", &["KR", "KOR", "KOREAN"]),
+    ("CN", "Chinese", "Chinees", &["CN", "CHN", "CHINESE"]),
 ];
 
 /// The code of the language, or "" when neither text names one. The item's own name wins over its category.
@@ -42,12 +42,12 @@ pub fn detect(name: &str, group: &str) -> &'static str {
 }
 
 pub fn label(code: &str) -> String {
-    LANGUAGES.iter().find(|l| l.0 == code).map_or(code.to_owned(), |l| format!("{} ({code})", l.1))
+    LANGUAGES.iter().find(|l| l.0 == code).map_or(code.to_owned(), |l| format!("{} ({code})", t!(l.1, l.2)))
 }
 
 /// Only capitals count: "(It)" and "(No)" are words, "(IT)" and "(NO)" are tags.
 fn code(word: &str) -> Option<&'static str> {
-    LANGUAGES.iter().find(|l| l.2.contains(&word)).map(|l| l.0)
+    LANGUAGES.iter().find(|l| l.3.contains(&word)).map(|l| l.0)
 }
 
 fn words(text: &str) -> impl Iterator<Item = &str> {
@@ -105,6 +105,6 @@ mod tests {
         ] {
             assert_eq!(detect(name, group), expected, "{name} / {group}");
         }
-        assert_eq!(label("TR"), "Turks (TR)");
+        assert_eq!(label("TR"), "Turkish (TR)");
     }
 }

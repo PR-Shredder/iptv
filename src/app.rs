@@ -5,7 +5,7 @@ use crate::player::{self, Outcome, PlayerScreen, clock};
 use crate::vlc::Vlc;
 use crate::update::{self, Update};
 use crate::xtream::{self, Info};
-use crate::{glass, import, language, platform, window};
+use crate::{glass, import, language, platform, text, window};
 use anyhow::Result;
 use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use eframe::egui::{self, Align, Color32, FontFamily, FontId, Key, Layout, Rect, RichText, Sense, TextStyle, Ui, Vec2, pos2, vec2};
@@ -32,8 +32,15 @@ const ROW: usize = 24;
 const LOGO: &str = "bytes://logo.png";
 pub const FULL: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
 const MONTHS: [&str; 12] =
+    ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTHS_DUTCH: [&str; 12] =
     ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
-const WEEKDAYS: [&str; 7] = ["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag"];
+const WEEKDAYS: [&str; 7] = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+const WEEKDAYS_DUTCH: [&str; 7] = ["maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag", "zondag"];
+
+fn weekday(day: NaiveDate) -> &'static str {
+    t!(WEEKDAYS, WEEKDAYS_DUTCH)[day.weekday().num_days_from_monday() as usize]
+}
 
 /// Glyphs from Font Awesome Free (OFL 1.1).
 pub mod icons {
@@ -64,8 +71,8 @@ pub fn icon(glyph: &str) -> RichText {
 /// Two arrows for a row that moves sideways. Returns how far to move it.
 fn arrows(ui: &mut Ui, what: &str) -> f32 {
     let mut move_by = 0.0;
-    for (glyph, label, side) in [(icons::RIGHT, "Verder", -1.0), (icons::LEFT, "Terug", 1.0)] {
-        if icon_button(ui, glyph, &format!("{label} in {what}")).clicked() {
+    for (glyph, label, side) in [(icons::RIGHT, t!("Forward", "Verder"), -1.0), (icons::LEFT, t!("Back", "Terug"), 1.0)] {
+        if icon_button(ui, glyph, &format!("{label}: {what}")).clicked() {
             move_by = side * ui.ctx().content_rect().width() * 0.7;
         }
     }
@@ -94,12 +101,13 @@ enum Tab {
     Manage,
 }
 
-const TABS: [(Tab, &str); 5] = [
-    (Tab::Home, "Voor jou"),
-    (Tab::List(Kind::Movie), "Films"),
-    (Tab::List(Kind::Series), "Series"),
-    (Tab::List(Kind::Live), "Live"),
-    (Tab::Guide, "Gids"),
+/// With the English and the Dutch name.
+const TABS: [(Tab, &str, &str); 5] = [
+    (Tab::Home, "For You", "Voor jou"),
+    (Tab::List(Kind::Movie), "Movies", "Films"),
+    (Tab::List(Kind::Series), "Shows", "Series"),
+    (Tab::List(Kind::Live), "Live", "Live"),
+    (Tab::Guide, "Guide", "Gids"),
 ];
 
 /// A titled row of cards that scrolls sideways.
@@ -199,6 +207,8 @@ enum Action {
     Show(Kind, Filter, String),
     Search,
     Fullscreen,
+    FullNames(bool),
+    Dutch(bool),
 }
 
 enum UpdateState {
@@ -255,6 +265,8 @@ pub struct App {
     player: Option<PlayerScreen>,
     /// The player sits next to the channel list instead of filling the window.
     docked: bool,
+    /// Setting: show episode names exactly as the provider sends them.
+    full_names: bool,
     new_profile: String,
     busy: Option<String>,
     question: Option<Question>,
@@ -304,6 +316,7 @@ impl App {
             add: None,
             player: None,
             docked: false,
+            full_names: false,
             new_profile: String::new(),
             busy: None,
             question: None,
@@ -323,6 +336,8 @@ impl App {
         self.playlists = self.db.playlists()?;
         self.profiles = self.db.profiles()?;
         let (playlist, profile) = (self.db.setting("playlist")?, self.db.setting("profile")?);
+        self.full_names = self.db.setting("full_names")? != 0;
+        text::set_dutch(self.db.setting("dutch")? != 0);
         self.playlist = self.playlists.iter().find(|p| p.id == playlist).or(self.playlists.first()).cloned();
         self.profile = self.profiles.iter().find(|p| p.id == profile).or(self.profiles.first()).map_or(0, |p| p.id);
         self.favorites = self.db.favorites(self.profile)?;
@@ -335,7 +350,7 @@ impl App {
     fn check<T: Default>(&mut self, result: Result<T>) -> T {
         result.unwrap_or_else(|error| {
             log::error!("{error:#}");
-            self.notice = Some(("Er ging iets mis".into(), error.to_string()));
+            self.notice = Some((t!("Something went wrong", "Er ging iets mis").into(), error.to_string()));
             T::default()
         })
     }
@@ -391,7 +406,7 @@ impl App {
                 }
                 Message::UpdateInstalled(Ok(())) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                 Message::UpdateInstalled(Err(error)) => {
-                    self.notice = Some(("Bijwerken mislukt".into(), error.to_string()));
+                    self.notice = Some((t!("Update failed", "Bijwerken mislukt").into(), error.to_string()));
                     self.update = UpdateState::Failed(error.to_string());
                 }
                 Message::PickedFile(path) => {
@@ -428,17 +443,17 @@ impl App {
                 }
                 match guide {
                     Ok(programs) if !is_new => {
-                        self.notice = Some(("Vernieuwd".into(), format!("{items} titels en {programs} programma's in de gids.")));
+                        self.notice = Some((t!("Refreshed", "Vernieuwd").into(), tf!("{} titles and {} programs in the guide.", "{} titels en {} programma's in de gids.", items, programs)));
                     }
                     Ok(_) => {}
-                    Err(error) => self.notice = Some(("De zenders zijn opgehaald, de gids niet".into(), error.to_string())),
+                    Err(error) => self.notice = Some((t!("The channels were loaded, the guide was not", "De zenders zijn opgehaald, de gids niet").into(), error.to_string())),
                 }
                 let result = self.reload();
                 self.check(result);
             }
             Err(error) => match &mut self.add {
                 Some(form) if is_new => form.error = Some(error.to_string()),
-                _ => self.notice = Some(("Ophalen mislukt".into(), error.to_string())),
+                _ => self.notice = Some((t!("Loading failed", "Ophalen mislukt").into(), error.to_string())),
             },
         }
     }
@@ -488,11 +503,17 @@ impl App {
                 self.go_to(Tab::List(kind));
             }
             Action::Search => {
-                let kinds = [("Zenders", Kind::Live, Filter::All), ("Films", Kind::Movie, Filter::All), ("Series", Kind::Series, Filter::All)];
+                let kinds = [(t!("Channels", "Zenders"), Kind::Live, Filter::All), (t!("Movies", "Films"), Kind::Movie, Filter::All), (t!("Shows", "Series"), Kind::Series, Filter::All)];
                 let found = self.rows(&kinds, &self.search.text);
                 self.search.rows = self.check(found);
                 self.search.loaded = self.version;
             }
+            Action::Dutch(on) => {
+                self.choose("dutch", on.into());
+                // Its length is a text in the old language.
+                self.home.hero = None;
+            }
+            Action::FullNames(on) => self.choose("full_names", on.into()),
             Action::Fullscreen => {
                 self.docked = false;
                 if let Some(player) = &mut self.player {
@@ -508,7 +529,7 @@ impl App {
     }
 
     fn import(&mut self, mut playlist: Playlist) {
-        self.busy = Some("Zenders en gids ophalen…".into());
+        self.busy = Some(t!("Loading channels and guide…", "Zenders en gids ophalen…").into());
         let path = self.db_path.clone();
         self.spawn(move || {
             let is_new = playlist.id == 0;
@@ -634,7 +655,7 @@ impl App {
 
     fn navigation(&mut self, ui: &mut Ui, wide: bool, right: f32) {
         if self.detail.is_some() || self.add.is_some() {
-            if round_button(ui, icons::BACK, "Terug").clicked() {
+            if round_button(ui, icons::BACK, t!("Back", "Terug")).clicked() {
                 self.go_back();
             }
             return;
@@ -644,9 +665,9 @@ impl App {
             picture(ui, logo, Some(LOGO), Some(9.0));
             if ui.available_width() > 900.0 {
                 let now = Local::now();
-                let day = &WEEKDAYS[now.weekday().num_days_from_monday() as usize][..2];
+                let day = &weekday(now.date_naive())[..t!(3, 2)];
                 ui.add_space(6.0);
-                ui.label(RichText::new(format!("{day} {} {}, {}", now.day(), MONTHS[now.month0() as usize], now.format("%H:%M"))).size(14.0).color(MUTED));
+                ui.label(RichText::new(format!("{day} {} {}, {}", now.day(), t!(MONTHS, MONTHS_DUTCH)[now.month0() as usize], now.format("%H:%M"))).size(14.0).color(MUTED));
             }
             let pill = Rect::from_center_size(ui.max_rect().center(), vec2(444.0, 46.0));
             ui.painter().add(glass::shape(pill, 23.0, glass_tint(), 1.0));
@@ -665,16 +686,16 @@ impl App {
                     }
                 }
                 ui.separator();
-                manage = ui.add(egui::Button::new("Beheer").min_size(vec2(180.0, 40.0))).clicked();
+                manage = ui.add(egui::Button::new(t!("Settings", "Beheer")).min_size(vec2(180.0, 40.0))).clicked();
             });
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Profiel en beheer"));
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("Profile and settings", "Profiel en beheer")));
             if manage {
                 self.go_to(Tab::Manage);
             }
             if let Some(id) = chosen {
                 self.choose("profile", id);
             }
-            for (tab, glyph, label) in [(Tab::Manage, icons::GEAR, "Beheer"), (Tab::Search, icons::SEARCH, "Zoeken")] {
+            for (tab, glyph, label) in [(Tab::Manage, icons::GEAR, t!("Settings", "Beheer")), (Tab::Search, icons::SEARCH, t!("Search", "Zoeken"))] {
                 // A phone has no room for it; it is in the profile menu too.
                 if tab == Tab::Manage && !wide {
                     continue;
@@ -699,7 +720,8 @@ impl App {
     fn tabs(&mut self, ui: &mut Ui, pill: bool) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for (tab, label) in TABS {
+            for (tab, english, dutch) in TABS {
+                let label = t!(english, dutch);
                 let selected = self.tab == tab;
                 let font = FontId::new(15.0, semibold());
                 let width = if pill { 436.0 / TABS.len() as f32 } else { ui.painter().layout_no_wrap(label.into(), font.clone(), TEXT).size().x + 10.0 };
@@ -732,15 +754,15 @@ impl App {
             use Filter::{All, Favorites, Recent};
             let result = self.rows(
                 &[
-                    ("Laatst bekeken films", Kind::Movie, Recent),
-                    ("Laatst bekeken series", Kind::Series, Recent),
-                    ("Laatst bekeken zenders", Kind::Live, Recent),
-                    ("Favoriete zenders", Kind::Live, Favorites),
-                    ("Favoriete films", Kind::Movie, Favorites),
-                    ("Favoriete series", Kind::Series, Favorites),
-                    ("Films", Kind::Movie, All),
-                    ("Series", Kind::Series, All),
-                    ("Zenders", Kind::Live, All),
+                    (t!("Recently watched movies", "Laatst bekeken films"), Kind::Movie, Recent),
+                    (t!("Recently watched shows", "Laatst bekeken series"), Kind::Series, Recent),
+                    (t!("Recently watched channels", "Laatst bekeken zenders"), Kind::Live, Recent),
+                    (t!("Favorite channels", "Favoriete zenders"), Kind::Live, Favorites),
+                    (t!("Favorite movies", "Favoriete films"), Kind::Movie, Favorites),
+                    (t!("Favorite shows", "Favoriete series"), Kind::Series, Favorites),
+                    (t!("Movies", "Films"), Kind::Movie, All),
+                    (t!("Shows", "Series"), Kind::Series, All),
+                    (t!("Channels", "Zenders"), Kind::Live, All),
                 ],
                 "",
             );
@@ -765,11 +787,11 @@ impl App {
                 let (logo, _) = ui.allocate_exact_size(Vec2::splat(96.0), Sense::hover());
                 picture(ui, logo, Some(LOGO), Some(22.0));
                 ui.add_space(20.0);
-                ui.label(RichText::new("Welkom bij Mijn IPTV").size(30.0).family(semibold()));
-                let (text, button) = if self.playlist.is_none() { ("Voeg je eigen afspeellijst toe om te beginnen.", true) } else { ("Deze afspeellijst is leeg.", false) };
+                ui.label(RichText::new(t!("Welcome to Mijn IPTV", "Welkom bij Mijn IPTV")).size(30.0).family(semibold()));
+                let (text, button) = if self.playlist.is_none() { (t!("Add your own playlist to get started.", "Voeg je eigen afspeellijst toe om te beginnen."), true) } else { (t!("This playlist is empty.", "Deze afspeellijst is leeg."), false) };
                 ui.label(RichText::new(text).size(17.0).color(MUTED));
                 ui.add_space(20.0);
-                if button && primary_button(ui, "Afspeellijst toevoegen").clicked() {
+                if button && primary_button(ui, t!("Add playlist", "Afspeellijst toevoegen")).clicked() {
                     actions.push(Action::OpenAddForm);
                 }
             });
@@ -785,15 +807,15 @@ impl App {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(text).layout(Layout::bottom_up(Align::Min)), |ui| {
                     ui.horizontal(|ui| {
                         if hero.item.url.is_empty() {
-                            if play_button(ui, "Bekijk serie").clicked() {
+                            if play_button(ui, t!("View show", "Bekijk serie")).clicked() {
                                 actions.push(Action::Open(hero.item.clone()));
                             }
                             return;
                         }
-                        if play_button(ui, if hero.resume > 0 { "Verder kijken" } else { "Afspelen" }).clicked() {
+                        if play_button(ui, if hero.resume > 0 { t!("Continue watching", "Verder kijken") } else { t!("Play", "Afspelen") }).clicked() {
                             actions.push(Action::Play { item: hero.item.clone(), parent: None, from_start: false });
                         }
-                        if soft_button(ui, "Meer info").clicked() {
+                        if soft_button(ui, t!("More info", "Meer info")).clicked() {
                             actions.push(Action::Open(hero.item.clone()));
                         }
                     });
@@ -828,7 +850,7 @@ impl App {
                 if ui.available_width() > 420.0 {
                     move_by = arrows(ui, row.title);
                 }
-                if ui.add(egui::Button::new(RichText::new("Alles").color(ACCENT)).frame(false).min_size(vec2(44.0, 40.0))).clicked() {
+                if ui.add(egui::Button::new(RichText::new(t!("All", "Alles")).color(ACCENT)).frame(false).min_size(vec2(44.0, 40.0))).clicked() {
                     actions.push(Action::Show(row.kind, row.filter, search.to_owned()));
                 }
             });
@@ -867,7 +889,7 @@ impl App {
     fn search_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.label(icon(icons::SEARCH).size(24.0).color(MUTED));
-            let field = egui::TextEdit::singleline(&mut self.search.text).font(FontId::new(26.0, semibold())).frame(egui::Frame::NONE).hint_text("Zoek zenders, films en series");
+            let field = egui::TextEdit::singleline(&mut self.search.text).font(FontId::new(26.0, semibold())).frame(egui::Frame::NONE).hint_text(t!("Search channels, movies and shows", "Zoek zenders, films en series"));
             let response = ui.add_sized([ui.available_width(), 52.0], field);
             if self.search.text.is_empty() && self.search.loaded == 0 && !cfg!(target_os = "android") {
                 response.request_focus();
@@ -883,7 +905,7 @@ impl App {
         egui::ScrollArea::vertical().id_salt("search").auto_shrink(false).show(ui, |ui| {
             if self.search.rows.is_empty() {
                 ui.add_space(40.0);
-                ui.vertical_centered(|ui| ui.label(RichText::new("Niets gevonden. Probeer een andere zoekterm.").color(MUTED)));
+                ui.vertical_centered(|ui| ui.label(RichText::new(t!("Nothing found. Try another search.", "Niets gevonden. Probeer een andere zoekterm.")).color(MUTED)));
             }
             for (i, row) in self.search.rows.iter().enumerate() {
                 self.row(ui, ("search", i), row, 0.0, &self.search.text, actions);
@@ -946,7 +968,7 @@ impl App {
         let Some(channel) = self.player.as_ref().map(|p| p.item().clone()) else {
             ui.painter().rect_filled(screen, 14.0, SURFACE);
             ui.painter().text(screen.center() - vec2(0.0, 18.0), egui::Align2::CENTER_CENTER, icons::TV, glyph_font(34.0), DIM);
-            ui.painter().text(screen.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, "Kies een zender om te kijken", FontId::proportional(16.0), MUTED);
+            ui.painter().text(screen.center() + vec2(0.0, 24.0), egui::Align2::CENTER_CENTER, t!("Choose a channel to watch", "Kies een zender om te kijken"), FontId::proportional(16.0), MUTED);
             return;
         };
         self.docked_picture(ui, screen, actions);
@@ -968,9 +990,9 @@ impl App {
         };
         let (current, later): (Vec<_>, Vec<_>) = self.upcoming.2.iter().partition(|p| p.start <= now());
         block(ui, now_rect, "now", &mut |ui| {
-            section(ui, &format!("Nu op {}", channel.name));
+            section(ui, &tf!("Now on {}", "Nu op {}", channel.name));
             let Some(p) = current.first() else {
-                ui.label(RichText::new("Geen programma-informatie").size(17.0).color(MUTED));
+                ui.label(RichText::new(t!("No program information", "Geen programma-informatie")).size(17.0).color(MUTED));
                 return;
             };
             ui.label(RichText::new(&p.title).size(20.0).family(semibold()));
@@ -980,7 +1002,7 @@ impl App {
             }
         });
         block(ui, next_rect.with_min_x(next_rect.left() + 14.0), "next", &mut |ui| {
-            section(ui, "Straks");
+            section(ui, t!("Up next", "Straks"));
             for p in &later {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(time_of(p.start)).family(semibold()));
@@ -998,9 +1020,9 @@ impl App {
         let mut changed = false;
         ui.horizontal(|ui| {
             let hint = match kind {
-                Kind::Live => "Zoek een zender",
-                Kind::Movie => "Zoek een film",
-                _ => "Zoek een serie",
+                Kind::Live => t!("Search channels", "Zoek een zender"),
+                Kind::Movie => t!("Search movies", "Zoek een film"),
+                _ => t!("Search shows", "Zoek een serie"),
             };
             let group_width = (ui.available_width() * 0.4).min(260.0);
             let width = ui.available_width() - group_width - ui.spacing().item_spacing.x;
@@ -1010,16 +1032,16 @@ impl App {
                 .width(ui.available_width())
                 .height(400.0)
                 .truncate()
-                .selected_text(list.group.as_deref().unwrap_or("Alle categorieën"))
+                .selected_text(list.group.as_deref().unwrap_or(t!("All categories", "Alle categorieën")))
                 .show_ui(ui, |ui| {
-                    changed |= ui.selectable_value(&mut list.group, None, "Alle categorieën").changed();
+                    changed |= ui.selectable_value(&mut list.group, None, t!("All categories", "Alle categorieën")).changed();
                     for group in &list.groups {
                         changed |= ui.selectable_value(&mut list.group, Some(group.clone()), group).changed();
                     }
                 });
         });
         ui.horizontal(|ui| {
-            for (filter, label) in [(Filter::All, "Alles"), (Filter::Favorites, "Favorieten"), (Filter::Recent, "Recent")] {
+            for (filter, label) in [(Filter::All, t!("All", "Alles")), (Filter::Favorites, t!("Favorites", "Favorieten")), (Filter::Recent, "Recent")] {
                 changed |= choice(ui, &mut list.filter, filter, label);
             }
             if list.languages.is_empty() {
@@ -1030,13 +1052,13 @@ impl App {
                 let text = match &list.language {
                     Some(code) if width < 190.0 => code.clone(),
                     Some(code) => language::label(code),
-                    None if width < 190.0 => "Taal".into(),
-                    None => "Alle talen".into(),
+                    None if width < 190.0 => t!("Language", "Taal").into(),
+                    None => t!("All languages", "Alle talen").into(),
                 };
                 ui.spacing_mut().interact_size.y = 36.0;
                 egui::ComboBox::from_id_salt("language").width(width).height(400.0).truncate().selected_text(text).show_ui(ui, |ui| {
                     ui.set_min_width(200.0);
-                    changed |= ui.selectable_value(&mut list.language, None, "Alle talen").changed();
+                    changed |= ui.selectable_value(&mut list.language, None, t!("All languages", "Alle talen")).changed();
                     for code in &list.languages {
                         changed |= ui.selectable_value(&mut list.language, Some(code.clone()), language::label(code)).changed();
                     }
@@ -1082,14 +1104,14 @@ impl App {
     fn empty_list(&self, ui: &mut Ui, index: usize, actions: &mut Vec<Action>) {
         let list = &self.lists[index];
         let text = if self.playlist.is_none() {
-            "Nog geen afspeellijst. Voeg er een toe om te beginnen."
+            t!("No playlist yet. Add one to get started.", "Nog geen afspeellijst. Voeg er een toe om te beginnen.")
         } else if !list.search.trim().is_empty() {
-            "Niets gevonden. Probeer een andere zoekterm of categorie."
+            t!("Nothing found. Try another search or category.", "Niets gevonden. Probeer een andere zoekterm of categorie.")
         } else {
             match list.filter {
-                Filter::Favorites => "Nog geen favorieten. Kies de ster bij een titel.",
-                Filter::Recent => "Je hebt hier nog niets bekeken.",
-                Filter::All => "Deze afspeellijst heeft hier niets.",
+                Filter::Favorites => t!("No favorites yet. Choose the star on a title.", "Nog geen favorieten. Kies de ster bij een titel."),
+                Filter::Recent => t!("You haven't watched anything here yet.", "Je hebt hier nog niets bekeken."),
+                Filter::All => t!("This playlist has nothing here.", "Deze afspeellijst heeft hier niets."),
             }
         };
         ui.vertical_centered(|ui| {
@@ -1097,7 +1119,7 @@ impl App {
             ui.label(RichText::new(text).color(MUTED));
             if self.playlist.is_none() {
                 ui.add_space(12.0);
-                if primary_button(ui, "Afspeellijst toevoegen").clicked() {
+                if primary_button(ui, t!("Add playlist", "Afspeellijst toevoegen")).clicked() {
                     actions.push(Action::OpenAddForm);
                 }
             }
@@ -1158,7 +1180,7 @@ impl App {
 
     fn star(&self, ui: &mut Ui, rect: Rect, key: &str, actions: &mut Vec<Action>) {
         let on = self.favorites.contains(key);
-        let (color, label) = if on { (GOLD, "Verwijderen uit favorieten") } else { (DIM, "Toevoegen aan favorieten") };
+        let (color, label) = if on { (GOLD, t!("Remove from favorites", "Verwijderen uit favorieten")) } else { (DIM, t!("Add to favorites", "Toevoegen aan favorieten")) };
         let clicked = ui
             .scope_builder(egui::UiBuilder::new().max_rect(rect).id_salt(key), |ui| icon_button_colored(ui, icons::STAR, label, color).clicked())
             .inner;
@@ -1192,15 +1214,15 @@ impl App {
                 ui.horizontal_wrapped(|ui| {
                     let play = |item: &Item, parent, from_start| Action::Play { item: item.clone(), parent, from_start };
                     if !item.url.is_empty() {
-                        let label = if detail.resume > 0 { format!("Verder vanaf {}", clock(detail.resume)) } else { "Afspelen".into() };
+                        let label = if detail.resume > 0 { tf!("Resume from {}", "Verder vanaf {}", clock(detail.resume)) } else { t!("Play", "Afspelen").into() };
                         if play_button(ui, &label).clicked() {
                             actions.push(play(item, None, false));
                         }
-                        if detail.resume > 0 && soft_button(ui, "Vanaf het begin").clicked() {
+                        if detail.resume > 0 && soft_button(ui, t!("From the beginning", "Vanaf het begin")).clicked() {
                             actions.push(play(item, None, true));
                         }
                     } else if let Some(first) = detail.info.episodes.first()
-                        && play_button(ui, "Eerste aflevering").clicked()
+                        && play_button(ui, t!("First episode", "Eerste aflevering")).clicked()
                     {
                         actions.push(play(first, Some(item.clone()), false));
                     }
@@ -1234,7 +1256,7 @@ impl App {
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
                 if wide {
                     ui.add_space(margin - 12.0);
-                    move_by = arrows(ui, "afleveringen");
+                    move_by = arrows(ui, t!("episodes", "afleveringen"));
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.spacing_mut().interact_size.y = 44.0;
@@ -1261,7 +1283,8 @@ impl App {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
                     ui.add_space(margin - 6.0);
                     for episode in detail.info.episodes.iter().filter(|e| e.group == name) {
-                        if episode_card(ui, episode, &item.name).clicked() {
+                        let title = if self.full_names { episode.name.clone() } else { episode_title(&episode.name, &item.name) };
+                        if episode_card(ui, episode, &title).clicked() {
                             actions.push(Action::Play { item: episode.clone(), parent: Some(item.clone()), from_start: false });
                         }
                     }
@@ -1292,7 +1315,7 @@ impl App {
         if self.guide.channels.is_empty() {
             ui.vertical_centered(|ui| {
                 ui.add_space(48.0);
-                ui.label(RichText::new("Geen programmagids. Voeg een afspeellijst met een gids toe, of vernieuw de lijst bij Beheer.").color(MUTED));
+                ui.label(RichText::new(t!("No program guide. Add a playlist that has one, or refresh yours in Settings.", "Geen programmagids. Voeg een afspeellijst met een gids toe, of vernieuw de lijst bij Beheer.")).color(MUTED));
             });
             return;
         }
@@ -1329,7 +1352,7 @@ impl App {
                 paragraph(ui, &p.description, 14.0, MUTED, width, if self.docked { 4 } else if wide { 2 } else { 1 });
             });
             ui.scope_builder(egui::UiBuilder::new().max_rect(text).layout(Layout::top_down(Align::Max)), |ui| {
-                if play_button(ui, "Kijk live").clicked() {
+                if play_button(ui, t!("Watch live", "Kijk live")).clicked() {
                     actions.push(Action::Open(channel.clone()));
                 }
             });
@@ -1339,9 +1362,9 @@ impl App {
 
         let guide = &mut self.guide;
         ui.horizontal(|ui| {
-            for (offset, label) in [(-1, "Gisteren".into()), (0, "Vandaag".into()), (1, "Morgen".into())].into_iter().chain((2..=3).map(|n| {
+            for (offset, label) in [(-1, t!("Yesterday", "Gisteren").into()), (0, t!("Today", "Vandaag").into()), (1, t!("Tomorrow", "Morgen").into())].into_iter().chain((2..=3).map(|n| {
                 let day = Local::now().date_naive() + chrono::Duration::days(n);
-                (n, format!("{} {}", WEEKDAYS[day.weekday().num_days_from_monday() as usize], day.day()))
+                (n, format!("{} {}", weekday(day), day.day()))
             })) {
                 if wide || offset < 2 {
                     choice(ui, &mut guide.day, offset, &label);
@@ -1411,7 +1434,7 @@ impl App {
                     ui.painter().vline(x, grid.y_range(), egui::Stroke::new(2.0, ACCENT));
                 }
             });
-            let today = ["Gisteren", "Vandaag", "Morgen"].get((guide.day + 1) as usize).copied().unwrap_or(WEEKDAYS[day.weekday().num_days_from_monday() as usize]);
+            let today = [t!("Yesterday", "Gisteren"), t!("Today", "Vandaag"), t!("Tomorrow", "Morgen")].get((guide.day + 1) as usize).copied().unwrap_or(weekday(day));
             ui.painter().text(pos2(clip.left() + 12.0, clip.top() + HEADER / 2.0), egui::Align2::LEFT_CENTER, today, FontId::new(13.0, semibold()), ACCENT);
             // Hours and channels stay in place while the rest scrolls.
             let hours = ui.painter().with_clip_rect(clip.with_min_x(clip.left() + side).with_max_y(clip.top() + HEADER));
@@ -1425,7 +1448,7 @@ impl App {
                 for (i, channel) in guide.channels.iter().enumerate().take(last).skip(first) {
                     let rect = Rect::from_min_size(pos2(clip.left(), origin.y + HEADER + i as f32 * HEIGHT), vec2(side, HEIGHT)).shrink(2.0);
                     let response = ui.interact(rect, ui.scope_id().with(("channel", i)), Sense::click());
-                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Kijk {}", channel.name)));
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tf!("Watch {}", "Kijk {}", channel.name)));
                     ui.painter().rect_filled(rect, 8.0, if response.hovered() { RAISED } else { SURFACE });
                     focus_ring(ui, &response);
                     let logo = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(52.0, rect.height() - 16.0));
@@ -1448,16 +1471,16 @@ impl App {
     fn manage_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(720.0));
-            ui.heading("Afspeellijsten");
+            ui.heading(t!("Playlists", "Afspeellijsten"));
             for p in &self.playlists {
                 let active = self.playlist.as_ref().is_some_and(|a| a.id == p.id);
                 let kind = if p.is_xtream { "Xtream Codes" } else { "M3U" };
                 let date = Local.timestamp_opt(p.refreshed, 0).single().map_or(String::new(), |t| t.format("%d-%m-%Y %H:%M").to_string());
-                let chosen = manage_row(ui, &p.name, &format!("{kind}, vernieuwd op {date}"), active, |ui| {
-                    if icon_button(ui, icons::TRASH, "Afspeellijst verwijderen").clicked() {
+                let chosen = manage_row(ui, &p.name, &tf!("{}, refreshed {}", "{}, vernieuwd op {}", kind, date), active, |ui| {
+                    if icon_button(ui, icons::TRASH, t!("Delete playlist", "Afspeellijst verwijderen")).clicked() {
                         actions.push(Action::Ask(Question::DeletePlaylist(p.clone())));
                     }
-                    if icon_button(ui, icons::REFRESH, "Afspeellijst vernieuwen").clicked() && self.busy.is_none() {
+                    if icon_button(ui, icons::REFRESH, t!("Refresh playlist", "Afspeellijst vernieuwen")).clicked() && self.busy.is_none() {
                         actions.push(Action::Import(p.clone()));
                     }
                 }, Action::UsePlaylist(p.id));
@@ -1467,16 +1490,16 @@ impl App {
                 busy_line(ui, text);
             }
             ui.add_space(4.0);
-            if primary_button(ui, "Afspeellijst toevoegen").clicked() {
+            if primary_button(ui, t!("Add playlist", "Afspeellijst toevoegen")).clicked() {
                 actions.push(Action::OpenAddForm);
             }
 
             ui.add_space(28.0);
-            ui.heading("Profielen");
-            ui.label(RichText::new("Elk profiel heeft eigen favorieten en kijkvoortgang.").color(MUTED));
+            ui.heading(t!("Profiles", "Profielen"));
+            ui.label(RichText::new(t!("Each profile has its own favorites and watch progress.", "Elk profiel heeft eigen favorieten en kijkvoortgang.")).color(MUTED));
             for p in &self.profiles {
                 let chosen = manage_row(ui, &p.name, "", p.id == self.profile, |ui| {
-                    if icon_button(ui, icons::TRASH, "Profiel verwijderen").clicked() {
+                    if icon_button(ui, icons::TRASH, t!("Delete profile", "Profiel verwijderen")).clicked() {
                         actions.push(Action::Ask(Question::DeleteProfile(p.clone())));
                     }
                 }, Action::UseProfile(p.id));
@@ -1484,11 +1507,34 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 160.0).min(320.0);
-                let field = ui.add_sized([width, 40.0], text_field(&mut self.new_profile).hint_text("Naam van nieuw profiel"));
+                let field = ui.add_sized([width, 40.0], text_field(&mut self.new_profile).hint_text(t!("Name of new profile", "Naam van nieuw profiel")));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                let add = ui.add(egui::Button::new("Profiel toevoegen").min_size(vec2(0.0, 40.0))).clicked();
+                let add = ui.add(egui::Button::new(t!("Add profile", "Profiel toevoegen")).min_size(vec2(0.0, 40.0))).clicked();
                 if (enter || add) && !self.new_profile.trim().is_empty() {
                     actions.push(Action::AddProfile(std::mem::take(&mut self.new_profile).trim().to_owned()));
+                }
+            });
+            ui.add_space(28.0);
+            ui.heading(t!("Language", "Taal"));
+            ui.horizontal(|ui| {
+                let mut dutch = text::is_dutch();
+                for (value, label) in [(false, "English"), (true, "Nederlands")] {
+                    if choice(ui, &mut dutch, value, label) {
+                        actions.push(Action::Dutch(value));
+                    }
+                }
+            });
+
+            ui.add_space(28.0);
+            ui.heading(t!("Episode names", "Namen van afleveringen"));
+            let example = if self.full_names { t!("As your provider sends them, for example: Show (EN) - S01E02 - Title", "Zoals je aanbieder ze stuurt, bijvoorbeeld: Serie (NL) - S01E02 - Titel") } else { t!("Only number and title, for example: 2. Title", "Alleen nummer en titel, bijvoorbeeld: 2. Titel") };
+            ui.label(RichText::new(example).color(MUTED));
+            ui.horizontal(|ui| {
+                let mut full = self.full_names;
+                for (value, label) in [(false, t!("Short", "Kort")), (true, t!("Full", "Volledig"))] {
+                    if choice(ui, &mut full, value, label) {
+                        actions.push(Action::FullNames(value));
+                    }
                 }
             });
             self.update_section(ui, actions);
@@ -1497,12 +1543,12 @@ impl App {
 
     fn update_section(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.add_space(28.0);
-        ui.heading("Versie");
+        ui.heading(t!("Version", "Versie"));
         let text = match &self.update {
-            UpdateState::Checking => "Zoeken naar een nieuwe versie…".into(),
-            UpdateState::Current => "Je hebt de nieuwste versie.".into(),
-            UpdateState::Available(update) => format!("Versie {} is beschikbaar.", update.version),
-            UpdateState::Installing => "Nieuwe versie downloaden. De app start daarna opnieuw.".into(),
+            UpdateState::Checking => t!("Looking for a new version…", "Zoeken naar een nieuwe versie…").into(),
+            UpdateState::Current => t!("You have the latest version.", "Je hebt de nieuwste versie.").into(),
+            UpdateState::Available(update) => tf!("Version {} is available.", "Versie {} is beschikbaar.", update.version),
+            UpdateState::Installing => t!("Downloading the new version. The app restarts afterwards.", "Nieuwe versie downloaden. De app start daarna opnieuw.").into(),
             UpdateState::Failed(error) => error.clone(),
         };
         ui.label(RichText::new(format!("Mijn IPTV {}. {text}", update::VERSION)).color(MUTED));
@@ -1511,12 +1557,12 @@ impl App {
                 ui.spinner();
             }
             UpdateState::Available(update) => {
-                if primary_button(ui, "Bijwerken").clicked() {
+                if primary_button(ui, t!("Update", "Bijwerken")).clicked() {
                     actions.push(Action::Update(update.clone()));
                 }
             }
             UpdateState::Current | UpdateState::Failed(_) => {
-                if ui.add(egui::Button::new("Zoeken naar updates").min_size(vec2(0.0, 40.0))).clicked() {
+                if ui.add(egui::Button::new(t!("Check for updates", "Zoeken naar updates")).min_size(vec2(0.0, 40.0))).clicked() {
                     actions.push(Action::CheckUpdate);
                 }
             }
@@ -1529,14 +1575,14 @@ impl App {
         let UpdateState::Available(update) = &self.update else { return };
         egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
             ui.allocate_ui_with_layout(vec2(ui.available_width(), 40.0), Layout::right_to_left(Align::Center), |ui| {
-                if primary_button(ui, "Bijwerken").clicked() {
+                if primary_button(ui, t!("Update", "Bijwerken")).clicked() {
                     actions.push(Action::Update(update.clone()));
                 }
                 if ui.add(egui::Button::new("Later").fill(RAISED).min_size(vec2(0.0, 40.0))).clicked() {
                     actions.push(Action::HideUpdate);
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.add(egui::Label::new(format!("Nieuwe versie {}", update.version)).truncate());
+                    ui.add(egui::Label::new(tf!("New version {}", "Nieuwe versie {}", update.version)).truncate());
                 });
             });
         });
@@ -1548,25 +1594,25 @@ impl App {
         let sender = &self.sender;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.set_max_width(ui.available_width().min(560.0));
-            ui.heading("Afspeellijst toevoegen");
+            ui.heading(t!("Add playlist", "Afspeellijst toevoegen"));
             ui.horizontal_wrapped(|ui| {
-                for (source, label) in [(Source::Url, "M3U-adres"), (Source::File, "M3U-bestand"), (Source::Xtream, "Xtream Codes")] {
+                for (source, label) in [(Source::Url, t!("M3U address", "M3U-adres")), (Source::File, t!("M3U file", "M3U-bestand")), (Source::Xtream, "Xtream Codes")] {
                     if choice(ui, &mut form.source, source, label) {
                         form.error = None;
                     }
                 }
             });
             match form.source {
-                Source::Url => field(ui, "Adres van de afspeellijst", &mut form.address, false),
+                Source::Url => field(ui, t!("Playlist address", "Adres van de afspeellijst"), &mut form.address, false),
                 Source::File => file_choice(ui, form, sender),
                 Source::Xtream => {
-                    field(ui, "Serveradres, met poort", &mut form.address, false);
-                    field(ui, "Gebruikersnaam", &mut form.username, false);
-                    field(ui, "Wachtwoord", &mut form.password, true);
+                    field(ui, t!("Server address, with port", "Serveradres, met poort"), &mut form.address, false);
+                    field(ui, t!("Username", "Gebruikersnaam"), &mut form.username, false);
+                    field(ui, t!("Password", "Wachtwoord"), &mut form.password, true);
                 }
             }
-            field(ui, "Naam (mag leeg blijven)", &mut form.name, false);
-            field(ui, "Adres van de programmagids, XMLTV (mag leeg blijven)", &mut form.epg, false);
+            field(ui, t!("Name (optional)", "Naam (mag leeg blijven)"), &mut form.name, false);
+            field(ui, t!("Program guide address, XMLTV (optional)", "Adres van de programmagids, XMLTV (mag leeg blijven)"), &mut form.epg, false);
             if let Some(error) = &form.error {
                 ui.add_space(8.0);
                 ui.colored_label(ERROR, error);
@@ -1574,7 +1620,7 @@ impl App {
             ui.add_space(16.0);
             if let Some(text) = &self.busy {
                 busy_line(ui, text);
-            } else if primary_button(ui, "Toevoegen").clicked() {
+            } else if primary_button(ui, t!("Add", "Toevoegen")).clicked() {
                 match new_playlist(form) {
                     Ok(playlist) => {
                         form.error = None;
@@ -1595,7 +1641,7 @@ impl App {
                 ui.heading(title);
                 ui.label(text);
                 ui.add_space(12.0);
-                primary_button(ui, "Oké").clicked()
+                primary_button(ui, t!("OK", "Oké")).clicked()
             });
             if modal.inner || modal.should_close() {
                 self.notice = None;
@@ -1604,9 +1650,9 @@ impl App {
         if let Some(question) = &self.question {
             let (title, text) = match question {
                 Question::DeletePlaylist(p) => {
-                    ("Afspeellijst verwijderen?", format!("{} verdwijnt, met de favorieten en kijkvoortgang van alle profielen.", p.name))
+                    (t!("Delete playlist?", "Afspeellijst verwijderen?"), tf!("This removes {} with the favorites and watch progress of all profiles.", "{} verdwijnt, met de favorieten en kijkvoortgang van alle profielen.", p.name))
                 }
-                Question::DeleteProfile(p) => ("Profiel verwijderen?", format!("De favorieten en kijkvoortgang van {} verdwijnen.", p.name)),
+                Question::DeleteProfile(p) => (t!("Delete profile?", "Profiel verwijderen?"), tf!("This removes the favorites and watch progress of {}.", "De favorieten en kijkvoortgang van {} verdwijnen.", p.name)),
             };
             let modal = egui::Modal::new(egui::Id::unique("question")).frame(dialog_frame()).show(ctx, |ui| {
                 ui.set_width(300.0);
@@ -1614,8 +1660,8 @@ impl App {
                 ui.label(text);
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
-                    let cancel = ui.add(egui::Button::new("Annuleren").fill(RAISED).min_size(vec2(0.0, 40.0))).clicked();
-                    (primary_button(ui, "Verwijderen").clicked(), cancel)
+                    let cancel = ui.add(egui::Button::new(t!("Cancel", "Annuleren")).fill(RAISED).min_size(vec2(0.0, 40.0))).clicked();
+                    (primary_button(ui, t!("Delete", "Verwijderen")).clicked(), cancel)
                 })
                 .inner
             });
@@ -1639,7 +1685,7 @@ impl App {
                     std::fs::remove_file(&p.source)?;
                 }
             }
-            Some(Question::DeleteProfile(_)) if self.profiles.len() == 1 => anyhow::bail!("Er moet minstens één profiel zijn."),
+            Some(Question::DeleteProfile(_)) if self.profiles.len() == 1 => anyhow::bail!(t!("There must be at least one profile.", "Er moet minstens één profiel zijn.")),
             Some(Question::DeleteProfile(p)) => self.db.delete_profile(p.id)?,
             None => {}
         }
@@ -1897,14 +1943,14 @@ fn episode_title(name: &str, series: &str) -> String {
         Some((after[..digits].parse::<u32>().ok()?, after[digits..].trim_matches(separators)))
     })();
     match parsed {
-        Some((n, "")) => format!("Aflevering {n}"),
+        Some((n, "")) => tf!("Episode {}", "Aflevering {}", n),
         Some((n, title)) => format!("{n}. {title}"),
         None if rest.is_empty() => name.to_owned(),
         None => rest.to_owned(),
     }
 }
 
-fn episode_card(ui: &mut Ui, episode: &Item, series: &str) -> egui::Response {
+fn episode_card(ui: &mut Ui, episode: &Item, title: &str) -> egui::Response {
     let (rect, response) = clickable(ui, vec2(262.0, 236.0), &episode.name);
     let image = Rect::from_min_size(rect.min + Vec2::splat(6.0), vec2(250.0, 141.0));
     ui.painter().rect_filled(image, 12.0, SURFACE);
@@ -1915,7 +1961,7 @@ fn episode_card(ui: &mut Ui, episode: &Item, series: &str) -> egui::Response {
         ui.painter().text(image.center() + vec2(2.0, 0.0), egui::Align2::CENTER_CENTER, icons::PLAY, glyph_font(18.0), Color32::WHITE);
     }
     let text = Rect::from_min_max(pos2(image.left() + 2.0, image.bottom() + 8.0), image.max + vec2(-2.0, 90.0));
-    line(ui, text, &episode_title(&episode.name, series), 15.0, TEXT);
+    line(ui, text, title, 15.0, TEXT);
     let galley = ui.painter().layout_job(text_job(episode.description.as_deref().unwrap_or_default(), FontId::proportional(13.0), MUTED, text.width(), 2));
     ui.painter().galley(text.min + vec2(0.0, 24.0), galley, MUTED);
     response
@@ -1928,7 +1974,7 @@ fn bar(ui: &Ui, rect: Rect, part: f32) {
 
 fn program_bar(ui: &mut Ui, p: &Program) {
     ui.horizontal(|ui| {
-        ui.label(RichText::new(format!("{} tot {}", time_of(p.start), time_of(p.end))).size(13.0).color(MUTED));
+        ui.label(RichText::new(tf!("{} to {}", "{} tot {}", time_of(p.start), time_of(p.end))).size(13.0).color(MUTED));
         if p.start <= now() && now() < p.end {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().min(260.0), 4.0), Sense::hover());
             bar(ui, rect, p.part(now()));
@@ -2038,7 +2084,7 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, password: bool) {
         ui.add_sized([width, 40.0], text_field(text).password(password)).labelled_by(label.id);
         // Android has no paste menu for this kind of interface.
         #[cfg(target_os = "android")]
-        if ui.add(egui::Button::new("Plakken").min_size(vec2(0.0, 40.0))).clicked()
+        if ui.add(egui::Button::new(t!("Paste", "Plakken")).min_size(vec2(0.0, 40.0))).clicked()
             && let Some(pasted) = platform::clipboard()
         {
             *text = pasted.trim().to_owned();
@@ -2050,17 +2096,17 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, password: bool) {
 fn file_choice(ui: &mut Ui, form: &mut AddForm, sender: &Sender<Message>) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if ui.add(egui::Button::new("Bestand kiezen").min_size(vec2(0.0, 40.0))).clicked() {
+        if ui.add(egui::Button::new(t!("Choose file", "Bestand kiezen")).min_size(vec2(0.0, 40.0))).clicked() {
             let (sender, ctx) = (sender.clone(), ui.ctx().clone());
             std::thread::spawn(move || {
-                if let Some(path) = rfd::FileDialog::new().add_filter("Afspeellijst", &["m3u", "m3u8"]).pick_file() {
+                if let Some(path) = rfd::FileDialog::new().add_filter(t!("Playlist", "Afspeellijst"), &["m3u", "m3u8"]).pick_file() {
                     let _ = sender.send(Message::PickedFile(path));
                     ctx.request_repaint();
                 }
             });
         }
         let name = form.file.as_ref().and_then(|f| f.file_name()).map(|n| n.to_string_lossy());
-        ui.label(name.as_deref().unwrap_or("Nog geen bestand gekozen"));
+        ui.label(name.as_deref().unwrap_or(t!("No file chosen yet", "Nog geen bestand gekozen")));
     });
 }
 
@@ -2076,7 +2122,7 @@ fn file_choice(ui: &mut Ui, form: &mut AddForm, _sender: &Sender<Message>) {
         .filter(|f| f.extension().is_some_and(|e| e.eq_ignore_ascii_case("m3u") || e.eq_ignore_ascii_case("m3u8")))
         .collect();
     if files.is_empty() {
-        ui.label("Zet het bestand via USB in de map Android/data/nl.mijniptv.app/files. Het verschijnt dan hier.");
+        ui.label(t!("Copy the file over USB to the folder Android/data/nl.mijniptv.app/files. It will then appear here.", "Zet het bestand via USB in de map Android/data/nl.mijniptv.app/files. Het verschijnt dan hier."));
     }
     for file in files {
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
@@ -2097,8 +2143,8 @@ fn manage_row(ui: &mut Ui, name: &str, info: &str, active: bool, buttons: impl F
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 56.0), Layout::right_to_left(Align::Center), |ui| {
         buttons(ui);
         if active {
-            ui.label(RichText::new("Actief").color(ACCENT));
-        } else if ui.add(egui::Button::new("Gebruik").min_size(vec2(0.0, 36.0))).clicked() {
+            ui.label(RichText::new(t!("Active", "Actief")).color(ACCENT));
+        } else if ui.add(egui::Button::new(t!("Use", "Gebruik")).min_size(vec2(0.0, 36.0))).clicked() {
             chosen = Some(choose);
         }
         ui.with_layout(Layout::top_down(Align::Min), |ui| {
@@ -2119,7 +2165,7 @@ fn new_playlist(form: &AddForm) -> Result<Playlist> {
     }
     let mut name = String::new();
     if form.source == Source::File {
-        let Some(file) = &form.file else { anyhow::bail!("Kies eerst een bestand.") };
+        let Some(file) = &form.file else { anyhow::bail!(t!("Choose a file first.", "Kies eerst een bestand.")) };
         name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         playlist.source = file.to_string_lossy().into_owned();
     } else {
@@ -2130,7 +2176,7 @@ fn new_playlist(form: &AddForm) -> Result<Playlist> {
     }
     if playlist.is_xtream {
         if form.username.trim().is_empty() || form.password.is_empty() {
-            anyhow::bail!("Vul je gebruikersnaam en wachtwoord in.");
+            anyhow::bail!(t!("Enter your username and password.", "Vul je gebruikersnaam en wachtwoord in."));
         }
         playlist.username = form.username.trim().to_owned();
         playlist.password = form.password.clone();
@@ -2195,7 +2241,7 @@ mod tests {
     fn shortens_episode_names() {
         for (name, expected) in [
             ("Dark (DE) - S01E02 - Lügen", "2. Lügen"),
-            ("Dark (DE) - S01E02", "Aflevering 2"),
+            ("Dark (DE) - S01E02", "Episode 2"),
             ("S01 E12 Ende", "12. Ende"),
             ("3. Gestern", "3. Gestern"),
             ("Special", "Special"),

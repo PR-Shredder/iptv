@@ -9,7 +9,7 @@ use std::io::BufRead;
 
 /// Reads a guide as a stream and keeps only the wanted channels (lower-case ids) within the given window.
 pub fn parse(input: impl BufRead, wanted: &HashSet<String>, from: i64, to: i64) -> Result<Vec<Program>> {
-    const BROKEN: &str = "De programmagids is beschadigd of geen XMLTV-bestand.";
+    let broken = t!("The program guide is damaged or not an XMLTV file.", "De programmagids is beschadigd of geen XMLTV-bestand.");
     let mut reader = Reader::from_reader(input);
     let mut result = vec![];
     let mut current: Option<Program> = None;
@@ -17,7 +17,7 @@ pub fn parse(input: impl BufRead, wanted: &HashSet<String>, from: i64, to: i64) 
     let mut field: Option<bool> = None;
     let mut buffer = vec![];
     loop {
-        match reader.read_event_into(&mut buffer).context(BROKEN)? {
+        match reader.read_event_into(&mut buffer).context(broken)? {
             Event::Start(e) => match e.name().as_ref() {
                 "programme" => {
                     let get = |name: &str| {

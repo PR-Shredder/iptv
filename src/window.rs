@@ -41,7 +41,7 @@ pub fn buttons(ui: &Ui, area: Rect, middle: f32) {
     let pill = Rect::from_center_size(pos2(area.right() - 12.0 - 1.5 * BUTTON, middle), vec2(3.0 * BUTTON, BUTTON));
     ui.painter().add(glass::shape(pill, BUTTON / 2.0, glass_tint(), ui.opacity()));
     let maximized = is_maximized(ctx);
-    let labels = ["Minimaliseren", if maximized { "Vorig formaat" } else { "Maximaliseren" }, "Sluiten"];
+    let labels = [t!("Minimize", "Minimaliseren"), if maximized { t!("Restore", "Vorig formaat") } else { t!("Maximize", "Maximaliseren") }, t!("Close", "Sluiten")];
     for (i, label) in labels.into_iter().enumerate() {
         let center = pos2(area.right() - BUTTONS_WIDTH + (i as f32 + 0.5) * BUTTON, middle);
         let rect = Rect::from_center_size(center, Vec2::splat(BUTTON));

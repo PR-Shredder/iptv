@@ -121,7 +121,7 @@ fn failed_refresh_keeps_channels() {
     assert!(import::import_playlist(&mut db, &mut playlist).is_err());
     pages.lock().unwrap().clear();
     let error = import::import_playlist(&mut db, &mut playlist).unwrap_err();
-    assert_eq!(error.to_string(), "De server gaf een fout terug (404).");
+    assert_eq!(error.to_string(), "The server returned an error (404).");
     assert_eq!(db.find(&live(&playlist), 0, 10).unwrap().len(), 2);
 }
 
@@ -180,7 +180,7 @@ fn xtream_login_channels_and_episodes() {
     assert_eq!((info.facts.join(" "), info.rating.as_deref()), ("2021 Drama".into(), Some("7.8")));
     let episodes = info.episodes;
     assert_eq!(names(&episodes), ["Begin", "Slot"]);
-    assert_eq!((episodes[0].group.as_str(), episodes[0].url.as_str()), ("Seizoen 2", &*format!("{base}/series/jan/p%26w/90.mp4")));
+    assert_eq!((episodes[0].group.as_str(), episodes[0].url.as_str()), ("Season 2", &*format!("{base}/series/jan/p%26w/90.mp4")));
 
     page("", r#"{"user_info":{"auth":0}}"#);
     assert!(import::import_playlist(&mut db, &mut playlist).is_err());

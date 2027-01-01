@@ -34,7 +34,7 @@ pub fn parse(mut reader: impl BufRead) -> Result<(Vec<Item>, Option<String>)> {
         } else if let Some(value) = tag(line, "#EXTGRP:") {
             group = value.trim().to_owned();
         } else if tag(line, "#EXT-X-").is_some() {
-            bail!("Dit is één losse stream, geen afspeellijst met zenders.");
+            bail!(t!("This is a single stream, not a playlist with channels.", "Dit is één losse stream, geen afspeellijst met zenders."));
         } else if !line.is_empty() && !line.starts_with('#') {
             let mut item = pending.take().unwrap_or_default();
             let group = std::mem::take(&mut group);

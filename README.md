@@ -10,12 +10,17 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - Startscherm **Voor jou** met een grote afbeelding en rijen: laatst bekeken, favorieten, films, series en zenders.
 - Live-tv naast de zenderlijst, met het programma van nu en straks. Klik op het beeld voor groot beeld.
 - Een speler met zwevende glazen knoppen: 10 seconden terug of vooruit, pauze, een tijdbalk en volledig scherm.
+- Korte of volledige namen van afleveringen, te kiezen bij **Beheer**.
 - Filter op taal, als je aanbieder die in de naam of categorie zet, zoals `(TR)`, `(MULTI)` of `|DE|`.
 - Zenderlijst met zoeken (hoofdletters en accenten maken niet uit), categorieën, favorieten en recent bekeken.
 - Live-tv (HLS), films (mp4, mkv) en RTSP, afgespeeld door VLC.
 - Programmagids (XMLTV, ook gecomprimeerd) van gisteren tot en met drie dagen vooruit.
 - Films en series met poster en beschrijving. Je kijkt verder waar je gebleven was.
 - Meerdere afspeellijsten en profielen. Elk profiel heeft eigen favorieten en kijkvoortgang.
+
+## Taal
+
+De app start in het Engels. Voor Nederlands kies je **Settings** (het tandwiel, op een telefoon in het profielmenu) en dan **Nederlands**. De namen hieronder zijn die van de Nederlandse versie.
 
 ## Een afspeellijst toevoegen
 

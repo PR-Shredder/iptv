@@ -19,7 +19,7 @@ pub struct Update {
 }
 
 pub fn check() -> Result<Option<Update>> {
-    let release = serde_json::from_reader(fetch(LATEST)?).context("GitHub gaf een onverwacht antwoord.")?;
+    let release = serde_json::from_reader(fetch(LATEST)?).context(t!("GitHub gave an unexpected answer.", "GitHub gaf een onverwacht antwoord."))?;
     Ok(newer(&release, VERSION, FILE))
 }
 
@@ -43,25 +43,25 @@ fn parse(version: &str) -> Option<[u32; 3]> {
 pub fn install(update: &Update) -> Result<()> {
     let exe = std::env::current_exe()?;
     replace(&exe, fetch(&update.url)?)?;
-    std::process::Command::new(&exe).spawn().context("De nieuwe versie staat klaar. Start de app zelf opnieuw.")?;
+    std::process::Command::new(&exe).spawn().context(t!("The new version is ready. Restart the app yourself.", "De nieuwe versie staat klaar. Start de app zelf opnieuw."))?;
     Ok(())
 }
 
 /// Windows refuses to overwrite a running program, but does allow renaming it.
 fn replace(exe: &Path, mut download: impl Read) -> Result<()> {
-    const NO_ACCESS: &str = "De app kan zichzelf in deze map niet vervangen. Zet hem in een map waarin je mag schrijven.";
+    let no_access = t!("The app can't replace itself in this folder. Move it to a folder you can write to.", "De app kan zichzelf in deze map niet vervangen. Zet hem in een map waarin je mag schrijven.");
     let (new, old) = (exe.with_extension("new"), exe.with_extension("old"));
-    let mut file = std::fs::File::create(&new).context(NO_ACCESS)?;
-    std::io::copy(&mut download, &mut file).context("Het downloaden is mislukt. Probeer het later opnieuw.")?;
+    let mut file = std::fs::File::create(&new).context(no_access)?;
+    std::io::copy(&mut download, &mut file).context(t!("The download failed. Try again later.", "Het downloaden is mislukt. Probeer het later opnieuw."))?;
     file.sync_all()?;
     drop(file);
     if !std::fs::read(&new)?.starts_with(b"MZ") {
-        bail!("Het gedownloade bestand is geen Windows-programma.");
+        bail!(t!("The downloaded file is not a Windows program.", "Het gedownloade bestand is geen Windows-programma."));
     }
-    std::fs::rename(exe, &old).context(NO_ACCESS)?;
+    std::fs::rename(exe, &old).context(no_access)?;
     if let Err(error) = std::fs::rename(&new, exe) {
         std::fs::rename(&old, exe)?;
-        return Err(error).context(NO_ACCESS);
+        return Err(error).context(no_access);
     }
     Ok(())
 }

@@ -132,7 +132,7 @@ impl PlayerScreen {
             }
         }
         let response = ui.interact(area, ui.scope_id().with("preview"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Groot beeld"));
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, t!("Large picture", "Groot beeld")));
         if response.hovered() || response.has_focus() {
             let rect = Rect::from_center_size(area.right_top() + vec2(-34.0, 34.0), Vec2::splat(44.0));
             panel(ui, rect, 22.0);
@@ -174,7 +174,7 @@ impl PlayerScreen {
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new(error).size(17.0).color(Color32::WHITE));
                     ui.add_space(12.0);
-                    if primary_button(ui, "Opnieuw proberen").clicked() {
+                    if primary_button(ui, t!("Try again", "Opnieuw proberen")).clicked() {
                         self.start(vlc, &ctx);
                     }
                 });
@@ -210,13 +210,13 @@ impl PlayerScreen {
                     outcomes.extend(self.save());
                 }
             }
-            State::Ended if self.is_live() && self.has_played => self.fail("De uitzending is gestopt."),
+            State::Ended if self.is_live() && self.has_played => self.fail(t!("The broadcast has stopped.", "De uitzending is gestopt.")),
             State::Ended if self.has_played => {
                 self.position = self.length;
                 outcomes.extend(self.save());
                 outcomes.push(Outcome::Close);
             }
-            State::Ended | State::Failed => self.fail("Deze stream kan niet worden afgespeeld."),
+            State::Ended | State::Failed => self.fail(t!("This stream can't be played.", "Deze stream kan niet worden afgespeeld.")),
             State::Loading => {}
         }
     }
@@ -326,11 +326,11 @@ impl PlayerScreen {
         let margin = if wide { 32.0 } else { 18.0 };
         let area = area.shrink(margin);
 
-        if self.glass_button(ui, area.left_top() + vec2(24.0, 24.0), 48.0, icons::CLOSE, "Sluiten").clicked() {
+        if self.glass_button(ui, area.left_top() + vec2(24.0, 24.0), 48.0, icons::CLOSE, t!("Close", "Sluiten")).clicked() {
             outcomes.push(Outcome::Close);
         }
         let beside = if window::has_frame(ui.ctx()) { window::BUTTONS_WIDTH + 8.0 - margin } else { 0.0 };
-        if !cfg!(target_os = "android") && self.glass_button(ui, area.right_top() + vec2(-24.0 - beside, 24.0), 48.0, icons::EXPAND, "Volledig scherm").clicked() {
+        if !cfg!(target_os = "android") && self.glass_button(ui, area.right_top() + vec2(-24.0 - beside, 24.0), 48.0, icons::EXPAND, t!("Full screen", "Volledig scherm")).clicked() {
             toggle_fullscreen(ui.ctx());
         }
         window::buttons(ui, full, area.top() + 24.0);
@@ -338,12 +338,12 @@ impl PlayerScreen {
         let seekable = !self.is_live() && self.length > 0;
         if self.error.is_none() && !self.is_waiting() {
             let (center, step) = (full.center(), if wide { 128.0 } else { 98.0 });
-            let (glyph, label) = if self.paused { (icons::PLAY, "Afspelen") } else { (icons::PAUSE, "Pauzeren") };
+            let (glyph, label) = if self.paused { (icons::PLAY, t!("Play", "Afspelen")) } else { (icons::PAUSE, t!("Pause", "Pauzeren")) };
             if self.glass_button(ui, center, 88.0, glyph, label).clicked() {
                 self.toggle_pause();
             }
             if seekable {
-                for (side, glyph, label) in [(-1.0, icons::REWIND, "10 seconden terug"), (1.0, icons::FORWARD, "10 seconden vooruit")] {
+                for (side, glyph, label) in [(-1.0, icons::REWIND, t!("Back 10 seconds", "10 seconden terug")), (1.0, icons::FORWARD, t!("Forward 10 seconds", "10 seconden vooruit"))] {
                     if self.glass_button(ui, center + vec2(side * step, 0.0), 62.0, glyph, label).clicked() {
                         self.seek(self.position + side as i64 * 10_000);
                     }
@@ -388,7 +388,7 @@ impl PlayerScreen {
         number(bar.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, format!("-{}", clock(self.length - shown)));
         let track = track(bar.left() + room, bar.right() - room);
         let response = ui.interact(track, ui.scope_id().with("position"), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-        response.widget_info(|| egui::WidgetInfo::slider(true, shown as f64 / 1000.0, "Positie in seconden"));
+        response.widget_info(|| egui::WidgetInfo::slider(true, shown as f64 / 1000.0, t!("Position in seconds", "Positie in seconden")));
         if let Some(pointer) = response.interact_pointer_pos() {
             let value = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64 * self.length as f64;
             self.dragging = Some(value as i64);

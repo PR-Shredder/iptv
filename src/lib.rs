@@ -1,3 +1,5 @@
+#[macro_use]
+mod text;
 pub mod app;
 pub mod db;
 mod glass;
