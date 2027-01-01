@@ -1,9 +1,6 @@
 # Test op echte Windows en bouwt daar de app en het installatieprogramma. Ze staan daarna onder "Artifacts".
 name: Windows
 on:
-  push:
-    branches: [main]
-    paths: ["src/**", "tests/**", "windows/**", "Cargo.*", ".github/workflows/windows.yml"]
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -16,8 +13,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - run: cargo test
-      - name: Find the latest release on GitHub
-        run: cargo test --lib finds_the_release_on_github -- --ignored
+      - name: Find the latest version on the site
+        run: cargo test --lib finds_the_version_on_the_site -- --ignored
       - name: Scale on the graphics card
         run: cargo test --lib upscales_on_the_graphics_card -- --ignored --nocapture
       - run: windows\build.ps1
@@ -50,6 +47,7 @@ jobs:
           if (Test-Path "$dir\mijn-iptv.exe") { throw "Not uninstalled" }
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: PulseTv-windows
           if-no-files-found: error
           path: |

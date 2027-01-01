@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PulseTv, a fast player for your own IPTV playlist</title>
+<meta name="description" content="Live TV, movies and shows from your own playlist, on Windows, Mac and Android. Free to download.">
+<link rel="icon" href="icon.png">
+<style>
+@font-face { font-family: "Open Sans"; src: url(OpenSans-Regular.ttf); font-weight: 400; font-display: swap; }
+@font-face { font-family: "Open Sans"; src: url(OpenSans-Semibold.ttf); font-weight: 600; font-display: swap; }
+* { box-sizing: border-box; margin: 0; }
+body { background: #000; color: #f5f5f7; font: 400 17px/1.55 "Open Sans", sans-serif; }
+main, footer { width: min(1180px, 100% - 40px); margin: 0 auto; }
+a { color: inherit; }
+a:focus-visible { outline: 3px solid #ff3b30; outline-offset: 3px; }
+.top { display: grid; grid-template-columns: 1fr auto; gap: 28px 48px; align-items: end; padding: 56px 0 40px; }
+.name { display: flex; align-items: center; gap: 14px; font-size: 20px; font-weight: 600; grid-column: 1 / -1; }
+.name img { width: 44px; height: 44px; border-radius: 11px; }
+h1 { font-size: clamp(36px, 5.6vw, 64px); line-height: 1.08; letter-spacing: -0.025em; font-weight: 600; max-width: 13em; text-wrap: balance; }
+.lead { color: #b4b4ba; max-width: 24em; font-size: 18px; }
+.app { display: block; width: 100%; height: auto; border-radius: 18px; }
+h2 { font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; }
+.get { display: grid; grid-template-columns: repeat(3, 1fr); margin: 40px 0 88px; border-radius: 18px; overflow: hidden; background: #161618; }
+.get a { padding: 24px 28px; text-decoration: none; transition: background .15s; }
+.get a + a { border-left: 1px solid #000; }
+.get a:hover { background: #ff3b30; color: #000; }
+.get a:hover span { color: #000; }
+.get strong { display: block; font-size: 22px; font-weight: 600; }
+.get span { color: #b4b4ba; font-size: 15px; }
+.what { display: grid; grid-template-columns: 5fr 7fr; gap: 24px 64px; padding-bottom: 88px; }
+dl { display: grid; gap: 22px; }
+dt { font-weight: 600; font-size: 19px; }
+dd { margin: 0; color: #b4b4ba; max-width: 34em; }
+ol { padding-left: 1.2em; display: grid; gap: 12px; color: #b4b4ba; max-width: 34em; }
+ol b { color: #f5f5f7; font-weight: 600; }
+footer { padding: 28px 0 56px; color: #8e8e94; font-size: 15px; border-top: 1px solid #242427; }
+footer p { max-width: 44em; }
+@media (max-width: 760px) {
+  .top, .what { grid-template-columns: 1fr; }
+  .top { padding-top: 32px; }
+  .get { grid-template-columns: 1fr; margin-bottom: 64px; }
+  .get a + a { border-left: 0; border-top: 1px solid #000; }
+  .app { border-radius: 12px; }
+}
+@media (prefers-reduced-motion: reduce) { .get a { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <p class="name"><img src="icon.png" alt="">PulseTv</p>
+    <h1>Your playlist, with a player that keeps up</h1>
+    <p class="lead">Live TV, movies and shows from your own IPTV playlist, on your computer, phone and tablet.</p>
+  </header>
+  <img class="app" src="app.jpg" width="2560" height="1600" alt="The PulseTv home screen with a large movie picture, a Continue watching button and recently watched movies">
+  <nav class="get" aria-label="Download">
+    <a href="download/@VERSION@/PulseTv-setup.exe"><strong>Download for Windows</strong><span>Windows 10 and 11, 64-bit</span></a>
+    <a href="download/@VERSION@/PulseTv-macos.zip"><strong>Download for Mac</strong><span>Apple chip and Intel</span></a>
+    <a href="download/@VERSION@/PulseTv-android.apk"><strong>Download for Android</strong><span>Android 8 and newer</span></a>
+  </nav>
+  <section class="what">
+    <h2>What it does</h2>
+    <dl>
+      <div><dt>Records live TV</dt><dd>Press the red button during a channel and watch it back later.</dd></div>
+      <div><dt>Remembers where you were</dt><dd>Movies and episodes continue at the same spot, and the next episode starts by itself.</dd></div>
+      <div><dt>Shows what is on</dt><dd>A TV guide with now, next and the days ahead, if your provider sends one.</dd></div>
+      <div><dt>Sharpens the picture</dt><dd>Upscaling and noise reduction for channels in low resolution.</dd></div>
+    </dl>
+  </section>
+  <section class="what">
+    <h2>Getting started</h2>
+    <ol>
+      <li><b>Install PulseTv.</b> It isn't signed yet, so your device warns you once. On Windows, choose More info, then Run anyway. On a Mac, allow it in System Settings, Privacy &amp; Security.</li>
+      <li><b>Add your playlist.</b> Use an M3U address or file, or your Xtream Codes login.</li>
+      <li><b>Start watching.</b></li>
+    </ol>
+  </section>
+</main>
+<footer>
+  <p>PulseTv is only a player. It comes without channels, movies or subscriptions.</p>
+</footer>
+</body>
+</html>

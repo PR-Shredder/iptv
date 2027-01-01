@@ -309,8 +309,8 @@ unsafe fn open_library() -> Result<Library> {
     }
     if !path.exists() {
         bail!(t!(
-            "This file can't play video on its own. Close the app, then download and run PulseTv-setup.exe from github.com/PR-Shredder/iptv/releases. Your playlists stay.",
-            "Dit bestand kan zelf geen video afspelen. Sluit de app en download en start PulseTv-setup.exe van github.com/PR-Shredder/iptv/releases. Je afspeellijsten blijven staan."
+            "This file can't play video on its own. Close the app, then download and run PulseTv-setup.exe from pulsetv.ondaylit.nl. Your playlists stay.",
+            "Dit bestand kan zelf geen video afspelen. Sluit de app en download en start PulseTv-setup.exe van pulsetv.ondaylit.nl. Je afspeellijsten blijven staan."
         ));
     }
     // The flag makes Windows look for libvlccore.dll next to libvlc.dll.

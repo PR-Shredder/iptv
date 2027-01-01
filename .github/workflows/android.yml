@@ -1,9 +1,6 @@
 # Bouwt de APK. Zonder ANDROID_KEYSTORE_BASE64 met een tijdelijke sleutel: die kan een bestaande app niet bijwerken.
 name: Android
 on:
-  push:
-    branches: [main]
-    paths: ["src/**", "assets/**", "android/**", "Cargo.*", ".github/workflows/android.yml"]
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -33,6 +30,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: PulseTv-android
           path: target/mijn-iptv.apk
           if-no-files-found: error

@@ -1,7 +1,8 @@
 # Brengt een nieuwe versie uit zodra `version` in Cargo.toml op main omhoog gaat: bouwt en test alles,
-# en zet het als release v<versie> op GitHub. Daar vindt de app zijn updates. Een push zonder nieuwe
+# en zet het op pulsetv.ondaylit.nl. Daar vindt de app zijn updates. Een kopie komt als release v<versie> op GitHub. Een push zonder nieuwe
 # versie doet niets. Mislukt er iets, dan komt er geen release: los het op en push opnieuw.
-# Eenmalig, in Settings > Secrets and variables > Actions: ANDROID_KEYSTORE_BASE64, de Android-sleutel in base64.
+# Eenmalig, in Settings > Secrets and variables > Actions: ANDROID_KEYSTORE_BASE64, de Android-sleutel in base64,
+# en DAYLIT_PASSWORD, het wachtwoord voor de bestanden van de site.
 name: Release
 on:
   push:
@@ -22,6 +23,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          DAYLIT_PASSWORD: ${{ secrets.DAYLIT_PASSWORD }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -32,6 +34,10 @@ jobs:
           [ -s tags ] || { echo "::error::Could not read the releases."; exit 1; }
           if [ -z "$KEYSTORE" ]; then
             echo "::error::The secret ANDROID_KEYSTORE_BASE64 is missing (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          if [ -z "$DAYLIT_PASSWORD" ]; then
+            echo "::error::The secret DAYLIT_PASSWORD is missing (Settings > Secrets and variables > Actions)."
             exit 1
           fi
           echo "go=true" >> "$GITHUB_OUTPUT"
@@ -54,11 +60,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           pattern: PulseTv-*
           path: files
           merge-multiple: true
+      - name: Put it on the site
+        env:
+          DAYLIT_PASSWORD: ${{ secrets.DAYLIT_PASSWORD }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          cp files/mijn-iptv.apk files/PulseTv-android.apk
+          site/publish.sh "$VERSION" files
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
@@ -74,8 +88,7 @@ jobs:
           The files that start with `mijn-iptv` or `MijnIPTV` are only for updates inside the app. `mijn-iptv.exe` does not work on its own.
           EOF
           cd files
-          # The app looks for its updates under these older names.
+          # Versions up to 0.8.0 look for their updates here, under these older names.
           cp PulseTv-macos.zip MijnIPTV-macos.zip
-          cp mijn-iptv.apk PulseTv-android.apk
           gh release create "v$VERSION" PulseTv-setup.exe PulseTv-windows-x64.zip PulseTv-macos.zip PulseTv-android.apk MijnIPTV-macos.zip mijn-iptv.apk mijn-iptv.exe \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "PulseTv $VERSION" --notes-file ../notes.md --generate-notes

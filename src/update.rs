@@ -1,20 +1,18 @@
-//! Kijkt op GitHub of er een nieuwere versie is en zet die op zijn plaats.
+//! Kijkt op pulsetv.ondaylit.nl of er een nieuwere versie is en zet die op zijn plaats.
 
-use crate::import::{fetch, redirect};
+use crate::import::fetch;
 use anyhow::{Context, Result, bail};
 use std::io::Read;
 use std::path::Path;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Redirects to the newest release. GitHub's API would work too, but refuses everyone on a connection after 60 questions an hour.
-const LATEST: &str = "https://github.com/PR-Shredder/iptv/releases/latest";
-const RELEASE: &str = "https://github.com/PR-Shredder/iptv/releases/tag/v";
-const DOWNLOADS: &str = "https://github.com/PR-Shredder/iptv/releases/download/";
-/// Every release must hold these files; see "Een nieuwe versie uitbrengen" in README.md.
+/// Holds only the number of the newest version.
+const LATEST: &str = "https://pulsetv.ondaylit.nl/version.txt";
+const DOWNLOADS: &str = "https://pulsetv.ondaylit.nl/download/";
 const FILE: &str = if cfg!(target_os = "android") {
-    "mijn-iptv.apk"
+    "PulseTv-android.apk"
 } else if cfg!(target_os = "macos") {
-    "MijnIPTV-macos.zip"
+    "PulseTv-macos.zip"
 } else {
     "mijn-iptv.exe"
 };
@@ -26,17 +24,22 @@ pub struct Update {
 }
 
 pub fn check() -> Result<Option<Update>> {
-    let version = release_version(&redirect(LATEST)?).context(t!("GitHub gave an unexpected answer.", "GitHub gaf een onverwacht antwoord."))?;
-    Ok(newer(&version, VERSION))
+    Ok(newer(&latest(fetch(LATEST)?)?, VERSION))
 }
 
-/// Only accepts a release of our own repository.
-fn release_version(address: &str) -> Option<String> {
-    address.strip_prefix(RELEASE).filter(|version| parse(version).is_some()).map(str::to_owned)
+/// Only accepts a version number, because it ends up in the address of the download.
+fn latest(answer: impl Read) -> Result<String> {
+    let mut version = String::new();
+    let read = answer.take(100).read_to_string(&mut version);
+    let version = version.trim();
+    if read.is_err() || parse(version).is_none() {
+        bail!(t!("The update server gave an unexpected answer.", "De updateserver gaf een onverwacht antwoord."));
+    }
+    Ok(version.to_owned())
 }
 
 fn newer(version: &str, current: &str) -> Option<Update> {
-    (parse(version)? > parse(current)?).then(|| Update { version: version.to_owned(), url: format!("{DOWNLOADS}v{version}/{FILE}") })
+    (parse(version)? > parse(current)?).then(|| Update { version: version.to_owned(), url: format!("{DOWNLOADS}{version}/{FILE}") })
 }
 
 fn parse(version: &str) -> Option<[u32; 3]> {
@@ -83,12 +86,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_only_newer_releases_from_our_own_repository() {
-        assert_eq!(release_version(&format!("{RELEASE}0.10.0")).as_deref(), Some("0.10.0"));
-        assert_eq!(release_version("https://elders.test/releases/tag/v0.10.0"), None);
-        assert_eq!(release_version("https://github.com/PR-Shredder/iptv/releases"), None);
-        assert_eq!(release_version(&format!("{RELEASE}1.0.0/../../x")), None);
-        assert_eq!(newer("0.10.0", "0.9.1").unwrap().url, format!("{DOWNLOADS}v0.10.0/{FILE}"));
+    fn finds_only_newer_versions() {
+        assert_eq!(latest(&b"0.10.0\n"[..]).unwrap(), "0.10.0");
+        for wrong in ["", "<html>", "1.0", "1.0.0/../../x", "https://elders.test/1.0.0"] {
+            assert!(latest(wrong.as_bytes()).is_err(), "{wrong}");
+        }
+        assert_eq!(newer("0.10.0", "0.9.1").unwrap().url, format!("{DOWNLOADS}0.10.0/{FILE}"));
         assert_eq!(newer("0.10.0", "0.10.0"), None);
         assert_eq!(newer("0.9.0", "0.10.0"), None);
     }
@@ -107,11 +110,10 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Needs the internet. Not through the API of GitHub, because that refuses busy connections (403).
+    /// Needs the internet.
     #[test]
     #[ignore]
-    fn finds_the_release_on_github() {
-        let found = release_version(&redirect(LATEST).unwrap());
-        assert!(found.is_some_and(|version| parse(&version) >= Some([0, 5, 1])));
+    fn finds_the_version_on_the_site() {
+        latest(fetch(LATEST).unwrap()).unwrap();
     }
 }

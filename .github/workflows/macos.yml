@@ -1,9 +1,6 @@
 # Bouwt de Mac-app en test hem op beide soorten Mac. De zip staat daarna onder "Artifacts" bij de run.
 name: macOS
 on:
-  push:
-    branches: [main]
-    paths: ["src/**", "tests/**", "assets/**", "macos/**", "Cargo.*", ".github/workflows/macos.yml"]
   workflow_dispatch:
   workflow_call:
 permissions:
@@ -18,6 +15,7 @@ jobs:
       - run: macos/build.sh
       - uses: actions/upload-artifact@v4
         with:
+          retention-days: 1
           name: PulseTv-macos
           path: target/PulseTv-macos.zip
   test:
@@ -49,6 +47,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
+          retention-days: 1
           name: screen-${{ matrix.runner }}
           path: |
             target/screen.png

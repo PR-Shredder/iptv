@@ -45,13 +45,13 @@ De gids ververst zichzelf bij het starten als hij ouder is dan 12 uur. De zender
 
 ## Bijwerken
 
-Bij het starten vraagt de app aan GitHub of er een nieuwere versie is. Zo ja, dan verschijnt er een balk met **Bijwerken**. Op Windows kun je bij **Beheer** updates ook automatisch laten installeren. Bij **Beheer** zie je welke versie je hebt en kun je zelf zoeken.
+Bij het starten vraagt de app aan `pulsetv.ondaylit.nl` of er een nieuwere versie is. Zo ja, dan verschijnt er een balk met **Bijwerken**. Op Windows kun je bij **Beheer** updates ook automatisch laten installeren. Bij **Beheer** zie je welke versie je hebt en kun je zelf zoeken.
 
 - **Windows:** de app downloadt de nieuwe versie, vervangt zichzelf en start opnieuw. De map moet beschrijfbaar zijn, dus zet hem niet in `Program Files`.
 - **macOS:** je browser downloadt de nieuwe versie. Pak hem uit en vervang de app in Programma's.
 - **Android:** je browser downloadt de nieuwe APK. Open die en bevestig de installatie.
 
-Je afspeellijsten, favorieten en voortgang blijven staan. Voor de controle gaat er alleen een gewoon verzoek naar GitHub, zonder gegevens over jou of je lijsten.
+Je afspeellijsten, favorieten en voortgang blijven staan. Voor de controle gaat er alleen een gewoon verzoek naar die site, zonder gegevens over jou of je lijsten.
 
 ## Bouwen
 
@@ -76,7 +76,7 @@ xcode-select --install
 macos/build.sh
 ```
 
-Dit maakt één app voor beide soorten Macs (eenmalig nodig: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`). GitHub bouwt hem en test hem op beide soorten bij elke wijziging op `main`: zie **Actions**, **macOS**, en dan **Artifacts**. `cargo run` op een Mac heeft `MIJN_IPTV_VLC` nodig, met de map `Contents/Resources/libvlc` uit een gebouwde app.
+Dit maakt één app voor beide soorten Macs (eenmalig nodig: `rustup target add aarch64-apple-darwin x86_64-apple-darwin`). GitHub bouwt hem en test hem op beide soorten bij elke nieuwe versie, of als je bij **Actions** de workflow **macOS** start. Hij staat dan een dag onder **Artifacts**. `cargo run` op een Mac heeft `MIJN_IPTV_VLC` nodig, met de map `Contents/Resources/libvlc` uit een gebouwde app.
 
 De app heeft geen handtekening van Apple, want die vraagt een betaald ontwikkelaarsaccount. De eerste keer openen gaat zo: probeer de app te openen, ga naar **Systeeminstellingen**, **Privacy en beveiliging**, en kies **Open toch**.
 
@@ -106,14 +106,15 @@ cargo test -- --include-ignored
 
 ### Een nieuwe versie uitbrengen
 
-Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en zet de release `v<versie>` zelf online, met deze bestanden:
+Verhoog `version` in `Cargo.toml` (en `Cargo.lock`, met `cargo check`) en push naar `main`. GitHub bouwt en test dan alles en zet de versie met `site/publish.sh` op [pulsetv.ondaylit.nl](https://pulsetv.ondaylit.nl). De site bewaart de nieuwste en de vorige versie. Een kopie komt als release `v<versie>` op GitHub. De bestanden:
 
 - `PulseTv-setup.exe`: het installatieprogramma voor Windows
 - `PulseTv-windows-x64.zip`: de hele map, voor Windows zonder installatie
 - `PulseTv-macos.zip` en `PulseTv-android.apk`: voor nieuwe installaties
-- `MijnIPTV-macos.zip`, `mijn-iptv.apk` en `mijn-iptv.exe` (zonder de VLC-map): voor updates in de app, die tot versie 0.6.0 Mijn IPTV heette en onder die namen blijft zoeken
+- `mijn-iptv.exe` (zonder de VLC-map): voor updates in de app op Windows
+- `MijnIPTV-macos.zip` en `mijn-iptv.apk`, alleen op GitHub: voor updates vanaf versie 0.8.0 of ouder
 
-Eenmalig nodig: het geheim `ANDROID_KEYSTORE_BASE64` in **Settings**, **Secrets and variables**, **Actions**, met de uitvoer van `base64 -w0 <sleutelbestand>`. Gebruik altijd **dezelfde sleutel**, anders weigert Android de update. Zet de sleutel nooit in de repo.
+Eenmalig nodig: het geheim `DAYLIT_PASSWORD`, met het wachtwoord voor de bestanden van de site, en het geheim `ANDROID_KEYSTORE_BASE64` in **Settings**, **Secrets and variables**, **Actions**, met de uitvoer van `base64 -w0 <sleutelbestand>`. Gebruik altijd **dezelfde sleutel**, anders weigert Android de update. Zet de sleutel nooit in de repo.
 
 Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere VLC nodig, dan moeten gebruikers het installatieprogramma opnieuw uitvoeren of de zip opnieuw uitpakken.
 

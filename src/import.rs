@@ -23,12 +23,6 @@ pub fn fetch(url: &str) -> Result<Box<dyn BufRead>> {
     unpack(BufReader::new(response.into_body().into_reader()))
 }
 
-/// Where an address sends you, without going there.
-pub fn redirect(url: &str) -> Result<String> {
-    let response = HTTP.get(url).config().max_redirects(0).build().call().map_err(describe)?;
-    Ok(response.headers().get("location").and_then(|l| l.to_str().ok()).unwrap_or_default().to_owned())
-}
-
 fn unpack(mut reader: impl BufRead + 'static) -> Result<Box<dyn BufRead>> {
     let gzip = reader.fill_buf()?.starts_with(&[0x1f, 0x8b]);
     Ok(if gzip { Box::new(BufReader::new(MultiGzDecoder::new(reader))) } else { Box::new(reader) })
