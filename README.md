@@ -39,7 +39,7 @@ De app start in het Engels. Voor Nederlands kies je **Settings** (het tandwiel, 
 2. Kies het soort lijst:
    - **M3U-adres**: plak het adres van je aanbieder.
    - **M3U-bestand**: kies een `.m3u`- of `.m3u8`-bestand. De app bewaart een eigen kopie. Op Android zet je het bestand eerst via USB in `Android/data/nl.mijniptv.app/files`; daarna staat het in de lijst.
-   - **Xtream Codes**: vul serveradres (met poort), gebruikersnaam en wachtwoord in.
+   - **Xtream Codes**: vul serveradres (met poort), gebruikersnaam en wachtwoord in. Heeft je lijst geen wachtwoord, laat dat veld dan leeg.
 3. Heeft je lijst geen gids? Vul dan zelf het XMLTV-adres in.
 4. Kies **Toevoegen**.
 

@@ -2158,7 +2158,7 @@ impl App {
                 Source::Xtream => {
                     field(ui, t!("Server address, with port", "Serveradres, met poort"), &mut form.address, false);
                     field(ui, t!("Username", "Gebruikersnaam"), &mut form.username, false);
-                    field(ui, t!("Password", "Wachtwoord"), &mut form.password, true);
+                    field(ui, t!("Password (optional)", "Wachtwoord (mag leeg blijven)"), &mut form.password, true);
                 }
             }
             field(ui, t!("Name (optional)", "Naam (mag leeg blijven)"), &mut form.name, false);
@@ -2818,8 +2818,8 @@ fn new_playlist(form: &AddForm) -> Result<Playlist> {
         }
     }
     if playlist.is_xtream {
-        if form.username.trim().is_empty() || form.password.is_empty() {
-            anyhow::bail!(t!("Enter your username and password.", "Vul je gebruikersnaam en wachtwoord in."));
+        if form.username.trim().is_empty() {
+            anyhow::bail!(t!("Enter your username.", "Vul je gebruikersnaam in."));
         }
         playlist.username = form.username.trim().to_owned();
         playlist.password = form.password.clone();
@@ -2878,7 +2878,15 @@ fn apply_style(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::episode_title;
+    use super::{AddForm, Source, episode_title, new_playlist};
+
+    #[test]
+    fn needs_a_username_but_no_password() {
+        let mut form = AddForm { source: Source::Xtream, address: "http://tv.example:8080".into(), ..Default::default() };
+        assert!(new_playlist(&form).is_err());
+        form.username = "jan".into();
+        assert_eq!(new_playlist(&form).unwrap().password, "");
+    }
 
     #[test]
     fn shortens_episode_names() {
