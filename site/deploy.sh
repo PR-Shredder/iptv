@@ -29,8 +29,13 @@ else
   [[ $version != 0.7.* ]] || sed -i '/Records live TV/d' site/index.html
 fi
 
-# The web version: its server listens on this machine only, nginx passes /api/ on to it.
-if [ -z "${DRY_RUN:-}" ]; then
+# The web version is only for Test for now; the normal page there shows what goes live, so without it.
+if [ -n "$release" ] || [ "${DAYLIT_STAGE:-}" != test ]; then
+  rm -rf web site/web
+  sed -i '/href="web\/"/d' site/index.html
+fi
+# Its server listens on this machine only, nginx passes /api/ on to it.
+if [ -d web ] && [ -z "${DRY_RUN:-}" ]; then
   install -D -m 755 web/pulsetv-web /opt/pulsetv-web/pulsetv-web.new
   mv /opt/pulsetv-web/pulsetv-web.new /opt/pulsetv-web/pulsetv-web
   install -m 644 web/pulsetv-web.service /etc/systemd/system/pulsetv-web.service

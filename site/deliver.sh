@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Levert de site, de webversie en de app aan Daylit: site/deliver.sh <versie> <map>
-# Dat komt op t.pulsetv.ondaylit.nl. Met 0.9.0 is het de gewone PulseTv, en zet de knop in Mijn Daylit alles live.
-# Met 0.9.0.1 is het t.PulseTv, en zet de knop alleen de site en de webversie live.
+# Dat komt op t.pulsetv.ondaylit.nl. Met 0.9.0 is het de gewone PulseTv, en zet de knop in Mijn Daylit die live.
+# Met 0.9.0.1 is het t.PulseTv, en zet de knop alleen de site live. De webversie blijft op Test.
 # shortcut: er past 200 MB in een pakket en het is al zo'n 190 MB; losse downloads (`download=`) weigert Daylit
 # voor deze site. Zoek daar iets op als de app groeit.
 # Nodig: Node 22, musl-tools, een geaccepteerde sleutel in ~/.daylit/pulsetv.key en de toegangscode voor de
