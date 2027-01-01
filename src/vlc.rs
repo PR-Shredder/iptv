@@ -146,7 +146,15 @@ impl Vlc {
             let api = match loaded.0 {
                 Some(api) => api,
                 None => {
-                    let library = open_library().context(t!("The video library (libvlc) was not found.", "De videobibliotheek (libvlc) is niet gevonden."))?;
+                    let library = open_library().map_err(|error| {
+                        log::error!("libvlc: {error:#}");
+                        // On Windows a missing folder has its own message; the rest is technical.
+                        if error.is::<libloading::Error>() {
+                            error.context(t!("The video library (libvlc) could not be loaded.", "De videobibliotheek (libvlc) kon niet worden geladen."))
+                        } else {
+                            error
+                        }
+                    })?;
                     Box::leak(Box::new(Api::load(library).context(t!("This version of libvlc is not supported.", "Deze versie van libvlc wordt niet ondersteund."))?))
                 }
             };
@@ -245,7 +253,17 @@ impl Vlc {
 #[cfg(windows)]
 unsafe fn open_library() -> Result<Library> {
     use libloading::os::windows::{LOAD_WITH_ALTERED_SEARCH_PATH, Library as WindowsLibrary};
-    let path = std::env::current_exe()?.with_file_name("libvlc").join("libvlc.dll");
+    let mut path = std::env::current_exe()?.with_file_name("libvlc").join("libvlc.dll");
+    if !path.exists() {
+        // A loose mijn-iptv.exe can use the VLC of an installed PulseTv, see windows/setup.nsi.
+        path = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join(r"Programs\PulseTv\libvlc\libvlc.dll");
+    }
+    if !path.exists() {
+        bail!(t!(
+            "This file can't play video on its own. Close the app, then download and run PulseTv-setup.exe from github.com/PR-Shredder/iptv/releases. Your playlists stay.",
+            "Dit bestand kan zelf geen video afspelen. Sluit de app en download en start PulseTv-setup.exe van github.com/PR-Shredder/iptv/releases. Je afspeellijsten blijven staan."
+        ));
+    }
     // The flag makes Windows look for libvlccore.dll next to libvlc.dll.
     Ok(unsafe { WindowsLibrary::load_with_flags(path, LOAD_WITH_ALTERED_SEARCH_PATH)? }.into())
 }
