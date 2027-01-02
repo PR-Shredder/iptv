@@ -5,14 +5,19 @@ use std::path::PathBuf;
 
 #[cfg(target_os = "android")]
 mod android {
-    use eframe::egui;
+    use eframe::{UserEvent, egui};
     use jni::JNIEnv;
     use jni::objects::{JObject, JString};
     use std::ffi::c_void;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, OnceLock};
+    use winit::application::ApplicationHandler;
+    use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
+    use winit::event_loop::{ActiveEventLoop, EventLoop};
+    use winit::keyboard::{Key, NamedKey};
     use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
+    use winit::window::WindowId;
 
     static APP: OnceLock<AndroidApp> = OnceLock::new();
 
@@ -49,6 +54,73 @@ mod android {
             unsafe { _exit(0) }
         });
         Ok(())
+    }
+
+    /// The app, with names that egui knows for the other buttons of a remote.
+    struct WithRemote<'a>(eframe::EframeWinitApplication<'a>);
+
+    /// Like `eframe::run_native`.
+    pub fn run_native(name: &str, mut options: eframe::NativeOptions, creator: eframe::AppCreator<'_>) -> eframe::Result {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        let mut builder = EventLoop::<UserEvent>::with_user_event();
+        if let Some(app) = options.android_app.take() {
+            builder.with_android_app(app);
+        }
+        let event_loop = builder.build()?;
+        let mut app = WithRemote(eframe::create_native(name, options, creator, &event_loop));
+        event_loop.run_app(&mut app)?;
+        Ok(())
+    }
+
+    impl ApplicationHandler<UserEvent> for WithRemote<'_> {
+        fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, mut event: WindowEvent) {
+            if let WindowEvent::KeyboardInput { event, .. } = &mut event
+                && let Key::Named(name) = event.logical_key
+            {
+                // FASTER and SLOWER of remote.rs are the last two.
+                event.logical_key = Key::Named(match name {
+                    NamedKey::MediaPlay | NamedKey::MediaPause => NamedKey::MediaPlayPause,
+                    NamedKey::ChannelUp => NamedKey::PageUp,
+                    NamedKey::ChannelDown => NamedKey::PageDown,
+                    NamedKey::MediaFastForward => NamedKey::F31,
+                    NamedKey::MediaRewind => NamedKey::F32,
+                    other => other,
+                });
+            }
+            self.0.window_event(event_loop, id, event);
+        }
+
+        fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+            self.0.resumed(event_loop);
+        }
+
+        fn new_events(&mut self, event_loop: &ActiveEventLoop, cause: StartCause) {
+            self.0.new_events(event_loop, cause);
+        }
+
+        fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
+            self.0.user_event(event_loop, event);
+        }
+
+        fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
+            self.0.device_event(event_loop, id, event);
+        }
+
+        fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+            self.0.about_to_wait(event_loop);
+        }
+
+        fn suspended(&mut self, event_loop: &ActiveEventLoop) {
+            self.0.suspended(event_loop);
+        }
+
+        fn exiting(&mut self, event_loop: &ActiveEventLoop) {
+            self.0.exiting(event_loop);
+        }
+
+        fn memory_warning(&mut self, event_loop: &ActiveEventLoop) {
+            self.0.memory_warning(event_loop);
+        }
     }
 
     fn app() -> &'static AndroidApp {
@@ -138,6 +210,70 @@ mod android {
         }));
     }
 
+    /// On a television: has the screen refresh as often as the video has pictures, or a whole number of times. 0 is as it was.
+    /// Without this, 24 pictures on 60 refreshes stay in view for 2 and 3 refreshes in turn, which looks like stuttering.
+    pub fn match_rate(fps: f32) {
+        static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if !tv() || LAST.swap(fps.to_bits(), Ordering::Relaxed) == fps.to_bits() {
+            return;
+        }
+        app().run_on_java_main_thread(Box::new(move || {
+            let result = java(|env, activity| {
+                let window = env.call_method(activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+                let chosen = if fps > 0.0 {
+                    let display = display(env, activity)?;
+                    let modes: jni::objects::JObjectArray = env.call_method(&display, "getSupportedModes", "()[Landroid/view/Display$Mode;", &[])?.l()?.into();
+                    let now = env.call_method(&display, "getMode", "()Landroid/view/Display$Mode;", &[])?.l()?;
+                    let size = |env: &mut JNIEnv, mode: &JObject| -> jni::errors::Result<(i32, i32)> {
+                        Ok((env.call_method(mode, "getPhysicalWidth", "()I", &[])?.i()?, env.call_method(mode, "getPhysicalHeight", "()I", &[])?.i()?))
+                    };
+                    let wanted = size(env, &now)?;
+                    let mut found = vec![];
+                    for i in 0..env.get_array_length(&modes)? {
+                        // A television can have dozens of these, more than there is room for in the frame around this.
+                        let (id, rate, same) = {
+                            let mode = env.get_object_array_element(&modes, i)?;
+                            let mode = env.auto_local(mode);
+                            let id = env.call_method(&mode, "getModeId", "()I", &[])?.i()?;
+                            let rate = env.call_method(&mode, "getRefreshRate", "()F", &[])?.f()?;
+                            (id, rate, size(env, &mode)? == wanted)
+                        };
+                        if same {
+                            found.push((id, rate));
+                        }
+                    }
+                    log::info!("{fps} pictures per second, screen: {found:?}");
+                    super::best_rate(&found, fps).unwrap_or(0)
+                } else {
+                    0
+                };
+                let attributes = env.call_method(&window, "getAttributes", "()Landroid/view/WindowManager$LayoutParams;", &[])?.l()?;
+                if env.get_field(&attributes, "preferredDisplayModeId", "I")?.i()? != chosen {
+                    env.set_field(&attributes, "preferredDisplayModeId", "I", chosen.into())?;
+                    env.call_method(&window, "setAttributes", "(Landroid/view/WindowManager$LayoutParams;)V", &[(&attributes).into()])?;
+                }
+                Ok(())
+            });
+            if let Err(error) = result {
+                log::warn!("{error}");
+            }
+        }));
+    }
+
+    fn display<'a>(env: &mut JNIEnv<'a>, activity: &JObject) -> jni::errors::Result<JObject<'a>> {
+        let manager = env.call_method(activity, "getWindowManager", "()Landroid/view/WindowManager;", &[])?.l()?;
+        env.call_method(&manager, "getDefaultDisplay", "()Landroid/view/Display;", &[])?.l()
+    }
+
+    /// How often the screen shows a new picture per second.
+    pub fn refresh_rate() -> Option<f32> {
+        java(|env, activity| {
+            let display = display(env, activity)?;
+            env.call_method(&display, "getRefreshRate", "()F", &[])?.f()
+        })
+        .ok()
+    }
+
     // The bits of android.view.WindowInsets.Type.
     const SYSTEM_BARS: i32 = 1 | 2 | 4;
     const KEYBOARD: i32 = 8;
@@ -194,6 +330,8 @@ mod android {
 
 #[cfg(target_os = "android")]
 pub use android::*;
+#[cfg(not(target_os = "android"))]
+pub use eframe::run_native;
 
 #[cfg(not(target_os = "android"))]
 pub fn data_dir() -> PathBuf {
@@ -216,6 +354,36 @@ pub fn insets(_ctx: &eframe::egui::Context) -> eframe::egui::epaint::MarginF32 {
 
 #[cfg(not(target_os = "android"))]
 pub fn immersive(_on: bool) {}
+
+#[cfg(not(target_os = "android"))]
+pub fn match_rate(_fps: f32) {}
+
+#[cfg(not(target_os = "android"))]
+pub fn refresh_rate() -> Option<f32> {
+    None
+}
+
+/// The screen mode that shows every picture equally long: the closest one, and the fastest of those, for smooth menus.
+#[cfg(any(test, target_os = "android"))]
+fn best_rate(modes: &[(i32, f32)], fps: f32) -> Option<i32> {
+    // 23.976 on 24 repeats one picture in 40 seconds: fine, but 23.976 itself is better.
+    let off = |rate: f32| (rate / fps - (rate / fps).round().max(1.0)).abs() * fps / rate;
+    let fits = modes.iter().filter(|m| off(m.1) < 0.002);
+    fits.min_by(|a, b| (off(a.1) > 0.0005).cmp(&(off(b.1) > 0.0005)).then(b.1.total_cmp(&a.1))).map(|m| m.0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn finds_the_screen_mode_for_a_video() {
+        let television = [(1, 60.0), (2, 59.94), (3, 50.0), (4, 24.0), (5, 23.976), (6, 30.0), (7, 25.0)];
+        for (fps, mode) in [(24.0, 4), (23.976, 5), (25.0, 3), (50.0, 3), (30.0, 1), (29.97, 2), (60.0, 1)] {
+            assert_eq!(super::best_rate(&television, fps), Some(mode), "{fps}");
+        }
+        assert_eq!(super::best_rate(&[(1, 60.0)], 24.0), None);
+        assert_eq!(super::best_rate(&[(1, 60.0), (2, 120.0)], 24.0), Some(2));
+    }
+}
 
 /// To try the remote control on a computer.
 #[cfg(not(target_os = "android"))]

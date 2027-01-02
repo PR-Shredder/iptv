@@ -77,6 +77,8 @@ pub mod icons {
     pub const QUIET: &str = "\u{f027}";
     pub const MUTED: &str = "\u{f6a9}";
     pub const REPLAY: &str = "\u{f1da}";
+    pub const ERASE: &str = "\u{f55a}";
+    pub const CAPITALS: &str = "\u{f062}";
 }
 
 pub fn icon(glyph: &str) -> RichText {
@@ -331,6 +333,8 @@ pub struct App {
     player: Option<PlayerScreen>,
     /// The player sits next to the channel list, or in a corner of any other screen, instead of filling the window.
     docked: bool,
+    /// The remote goes to the close button of the small picture once.
+    to_corner: bool,
     /// The episodes of the series that is playing.
     episodes: Vec<Item>,
     watched: HashMap<String, Watched>,
@@ -363,7 +367,7 @@ pub struct App {
 pub fn run(options: eframe::NativeOptions) -> eframe::Result {
     let dir = platform::data_dir();
     let options = eframe::NativeOptions { persistence_path: Some(dir.join("window.ron")), ..options };
-    eframe::run_native("mijn-iptv", options, Box::new(move |cc| Ok(Box::new(App::new(cc.egui_ctx.clone(), dir)?))))
+    platform::run_native("mijn-iptv", options, Box::new(move |cc| Ok(Box::new(App::new(cc.egui_ctx.clone(), dir)?))))
 }
 
 impl App {
@@ -400,6 +404,7 @@ impl App {
             add: None,
             player: None,
             docked: false,
+            to_corner: false,
             episodes: vec![],
             watched: HashMap::new(),
             player_settings: Default::default(),
@@ -465,6 +470,7 @@ impl App {
             direct_sound: self.db.setting("direct_sound")? != 0,
             autoplay: self.db.setting("no_autoplay")? == 0,
             info: self.db.setting("stream_info")? != 0,
+            match_rate: self.db.setting("no_match_rate")? == 0,
         };
         self.on_now_at = 0;
         self.version += 1;
@@ -858,6 +864,7 @@ impl App {
             Outcome::Close if is_wide(&self.ctx) && self.player.as_ref().is_some_and(|p| p.progress().is_some() && !p.is_paused()) => {
                 player::leave_fullscreen(&self.ctx);
                 self.docked = true;
+                self.to_corner = remote::active();
                 self.point_at_episode();
                 self.find_recordings();
             }
@@ -926,9 +933,16 @@ impl App {
         let screen = Rect::from_min_size(area.max - size - Vec2::splat(20.0), size);
         ui.painter().rect_filled(screen.expand(1.5), 15.0, Color32::from_white_alpha(50));
         self.docked_picture(ui, screen, actions);
-        let close = Rect::from_center_size(screen.left_top() + Vec2::splat(30.0), Vec2::splat(40.0));
+        // Above the picture for the remote, which can't choose between two things on top of each other.
+        let at = if remote::active() { vec2(20.0, -32.0) } else { Vec2::splat(30.0) };
+        let close = Rect::from_center_size(screen.left_top() + at, Vec2::splat(40.0));
         let ui = &mut ui.new_child(egui::UiBuilder::new().max_rect(close).id_salt("close corner"));
-        if round_button(ui, icons::CLOSE, t!("Stop playing", "Stoppen met afspelen")).clicked() {
+        let response = round_button(ui, icons::CLOSE, t!("Stop playing", "Stoppen met afspelen"));
+        remote::corner(&response);
+        if std::mem::take(&mut self.to_corner) {
+            response.request_focus();
+        }
+        if response.clicked() {
             actions.push(Action::ClosePlayer);
         }
     }
@@ -1329,9 +1343,8 @@ impl App {
     fn search_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
         ui.horizontal(|ui| {
             ui.label(icon(icons::SEARCH).size(24.0).color(MUTED));
-            let field = egui::TextEdit::singleline(&mut self.search.text).font(FontId::new(26.0, semibold())).align(egui::Align2::LEFT_CENTER).frame(egui::Frame::NONE).hint_text(t!("Search channels, programmes, movies and shows", "Zoek zenders, programma's, films en series"));
             let width = ui.available_width();
-            let response = remote::text_field(ui, [width, 52.0], field);
+            let response = remote::text_field(ui, [width, 52.0], &mut self.search.text, remote::Kind::Text, |text| egui::TextEdit::singleline(text).font(FontId::new(26.0, semibold())).align(egui::Align2::LEFT_CENTER).frame(egui::Frame::NONE).hint_text(t!("Search channels, programmes, movies and shows", "Zoek zenders, programma's, films en series")));
             if self.search.text.is_empty() && self.search.loaded == 0 && !cfg!(target_os = "android") && !remote::active() {
                 response.request_focus();
             }
@@ -1341,6 +1354,11 @@ impl App {
             }
         });
         ui.separator();
+        // On a television the keyboard stands on the left, with what is found beside it.
+        let area = ui.available_rect_before_wrap();
+        let keys = area.with_max_x(area.left() + (area.width() * 0.5).clamp(360.0, 460.0));
+        let mut results = ui.new_child(egui::UiBuilder::new().max_rect(if remote::keyboard_in(ui.ctx(), keys) { area.with_min_x(keys.right() + 20.0) } else { area }));
+        let ui = &mut results;
         if self.search.text.trim().is_empty() {
             return;
         }
@@ -1473,7 +1491,7 @@ impl App {
             };
             let group_width = (ui.available_width() * 0.4).min(260.0);
             let width = ui.available_width() - group_width - ui.spacing().item_spacing.x;
-            changed |= remote::text_field(ui, [width, 40.0], text_field(&mut list.search).hint_text(hint)).changed();
+            changed |= remote::text_field(ui, [width, 40.0], &mut list.search, remote::Kind::Text, |text| text_field(text).hint_text(hint)).changed();
             ui.style_mut().spacing.interact_size.y = 40.0;
             egui::ComboBox::from_id_salt("group")
                 .width(ui.available_width())
@@ -2189,7 +2207,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 160.0).min(320.0);
-                let field = remote::text_field(ui, [width, 40.0], text_field(&mut self.new_profile).hint_text(t!("Name of new profile", "Naam van nieuw profiel")));
+                let field = remote::text_field(ui, [width, 40.0], &mut self.new_profile, remote::Kind::Text, |text| text_field(text).hint_text(t!("Name of new profile", "Naam van nieuw profiel")));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let add = ui.add(egui::Button::new(t!("Add profile", "Profiel toevoegen")).min_size(vec2(0.0, 40.0))).clicked();
                 if (enter || add) && !self.new_profile.trim().is_empty() {
@@ -2257,6 +2275,14 @@ impl App {
             ui.heading(t!("Play the next episode automatically", "Volgende aflevering automatisch afspelen"));
             if let Some(on) = on_off(ui, self.player_settings.autoplay) {
                 actions.push(Action::Switch("no_autoplay", !on));
+            }
+            if platform::tv() {
+                ui.add_space(28.0);
+                ui.heading(t!("Match the screen to the video", "Scherm aanpassen aan de video"));
+                ui.label(RichText::new(t!("Makes movies run more smoothly. The television can go black for a moment when a video starts or stops.", "Hierdoor lopen films vloeiender. De tv kan even zwart worden als een video start of stopt.")).color(MUTED));
+                if let Some(on) = on_off(ui, self.player_settings.match_rate) {
+                    actions.push(Action::Switch("no_match_rate", !on));
+                }
             }
             self.update_section(ui, actions);
             remote::follow_page(ui, under_bar(0.0));
@@ -2332,16 +2358,16 @@ impl App {
                 }
             });
             match form.source {
-                Source::Url => field(ui, t!("Playlist address", "Adres van de afspeellijst"), &mut form.address, false),
+                Source::Url => field(ui, t!("Playlist address", "Adres van de afspeellijst"), &mut form.address, remote::Kind::Address),
                 Source::File => file_choice(ui, form, sender),
                 Source::Xtream => {
-                    field(ui, t!("Server address, with port", "Serveradres, met poort"), &mut form.address, false);
-                    field(ui, t!("Username (optional)", "Gebruikersnaam (mag leeg blijven)"), &mut form.username, false);
-                    field(ui, t!("Password (optional)", "Wachtwoord (mag leeg blijven)"), &mut form.password, true);
+                    field(ui, t!("Server address, with port", "Serveradres, met poort"), &mut form.address, remote::Kind::Address);
+                    field(ui, t!("Username (optional)", "Gebruikersnaam (mag leeg blijven)"), &mut form.username, remote::Kind::Text);
+                    field(ui, t!("Password (optional)", "Wachtwoord (mag leeg blijven)"), &mut form.password, remote::Kind::Password);
                 }
             }
-            field(ui, t!("Name (optional)", "Naam (mag leeg blijven)"), &mut form.name, false);
-            field(ui, t!("Program guide address, XMLTV (optional)", "Adres van de programmagids, XMLTV (mag leeg blijven)"), &mut form.epg, false);
+            field(ui, t!("Name (optional)", "Naam (mag leeg blijven)"), &mut form.name, remote::Kind::Text);
+            field(ui, t!("Program guide address, XMLTV (optional)", "Adres van de programmagids, XMLTV (mag leeg blijven)"), &mut form.epg, remote::Kind::Address);
             if let Some(error) = &form.error {
                 ui.add_space(8.0);
                 ui.colored_label(ERROR, error);
@@ -2461,6 +2487,10 @@ impl eframe::App for App {
             self.docked = false;
         }
         platform::immersive(self.player.is_some() && !self.docked);
+        // Not in between two channels: most televisions are black for a moment when it changes.
+        if let Some(fps) = self.player.as_ref().filter(|_| !self.docked).map_or(Some(0.0), PlayerScreen::fps) {
+            platform::match_rate(fps);
+        }
         // The same size on every television: 540 points high, as Android TV itself does it.
         // The viewer may want it smaller: on a large television there is room for more.
         if platform::tv() {
@@ -2486,6 +2516,9 @@ impl eframe::App for App {
             }
             remote::show(&ctx);
             return;
+        }
+        if self.docked && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::MediaStop)) {
+            self.close_player();
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::BrowserBack))
             || (!ctx.egui_wants_keyboard_input() && ctx.input(|i| i.key_pressed(Key::Escape)))
@@ -2562,6 +2595,7 @@ impl eframe::App for App {
             }
             window::resize_edges(ui, area);
             if self.docked && !self.is_beside() {
+                remote::show(&ctx);
                 self.corner_picture(ui, area, &mut actions);
             }
             for action in actions {
@@ -2570,6 +2604,7 @@ impl eframe::App for App {
             }
         });
         self.dialogs(&ctx);
+        remote::show_keyboard(&ctx);
         remote::show(&ctx);
         // Keeps "now on" and the guide current.
         ctx.request_repaint_after(std::time::Duration::from_secs(30));
@@ -2915,7 +2950,7 @@ fn text_field(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).margin(vec2(10.0, 8.0)).align(egui::Align2::LEFT_CENTER)
 }
 
-fn field(ui: &mut Ui, label: &str, text: &mut String, password: bool) {
+fn field(ui: &mut Ui, label: &str, text: &mut String, kind: remote::Kind) {
     ui.add_space(8.0);
     let label = ui.label(label);
     ui.horizontal(|ui| {
@@ -2923,7 +2958,7 @@ fn field(ui: &mut Ui, label: &str, text: &mut String, password: bool) {
         let width = ui.available_width() - 96.0;
         #[cfg(not(target_os = "android"))]
         let width = ui.available_width();
-        remote::text_field(ui, [width, 40.0], text_field(text).password(password)).labelled_by(label.id);
+        remote::text_field(ui, [width, 40.0], text, kind, |text| text_field(text).password(kind == remote::Kind::Password)).labelled_by(label.id);
         // Android has no paste menu for this kind of interface.
         #[cfg(target_os = "android")]
         if ui.add(egui::Button::new(t!("Paste", "Plakken")).min_size(vec2(0.0, 40.0))).clicked()

@@ -3,6 +3,7 @@
 use crate::enhance::{Enhancer, Wanted};
 use anyhow::{Context, Result, bail};
 use libloading::Library;
+use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ptr::null_mut;
 use std::sync::{Arc, Mutex};
@@ -157,6 +158,8 @@ pub struct Stats {
     pub video: String,
     pub size: [usize; 2],
     pub fps: f32,
+    /// As it was sent, before VLC makes it smaller.
+    pub width: u32,
     pub audio: String,
     /// In megabits per second.
     pub bitrate: f32,
@@ -169,6 +172,9 @@ pub struct Stats {
     pub lost_sound: i64,
     /// Time to bring one picture to the graphics chip, in milliseconds.
     pub upload: f32,
+    /// Bytes that came in, and those of them that went to the decoders. See the module `loaded`.
+    pub read: i32,
+    pub used: i32,
 }
 
 #[repr(C)]
@@ -368,6 +374,8 @@ impl Vlc {
                 let option = CString::new(format!(":start-time={}", start_ms / 1000))?;
                 (api.media_add_option)(media, option.as_ptr());
             }
+            // In kB. Twice what VLC takes itself: about a minute of a film, against short trouble with the connection.
+            (api.media_add_option)(media, c":prefetch-buffer-size=32768".as_ptr());
             let player = (api.media_player_new_from_media)(media);
             (api.media_release)(media);
             (api.video_set_callbacks)(player, lock, None, display, screen.cast());
@@ -467,13 +475,17 @@ unsafe fn open_library() -> Result<Library> {
     Ok(unsafe { Library::new("libvlc.so.5")? })
 }
 
-/// The most recent picture as RGBA, taken by the interface.
+/// The pictures for the interface: the one in view and those that wait for their turn.
 #[derive(Default)]
 struct Front {
+    waiting: VecDeque<Waiting>,
+    /// Memory to use again.
+    spare: Vec<Vec<u8>>,
     pixels: Vec<u8>,
     size: [usize; 2],
     /// Size in the stream, before the graphics card enlarged it.
     source: [usize; 2],
+    /// The one in view still has to go to the graphics chip.
     is_new: bool,
     wanted: Wanted,
     /// Brightness and color apart (I420), as the decoder makes it: less than half to copy, and the graphics chip does the colors.
@@ -481,6 +493,36 @@ struct Front {
     made: i64,
     drawn: i64,
     upload: f32,
+}
+
+struct Waiting {
+    pixels: Vec<u8>,
+    size: [usize; 2],
+    source: [usize; 2],
+}
+
+impl Front {
+    /// Two pictures can arrive between two refreshes of the screen; with one place the first would never be seen.
+    /// As RGBA they are too large to keep several.
+    fn add(&mut self, picture: Waiting) -> Vec<u8> {
+        if self.waiting.len() >= if self.planar { 3 } else { 1 } {
+            self.spare.extend(self.waiting.pop_front().map(|p| p.pixels));
+        }
+        self.waiting.push_back(picture);
+        self.made += 1;
+        self.spare.pop().unwrap_or_default()
+    }
+
+    /// The next picture comes into view, when the previous one has been drawn.
+    fn advance(&mut self) {
+        if !self.is_new
+            && let Some(next) = self.waiting.pop_front()
+        {
+            let old = std::mem::replace(&mut self.pixels, next.pixels);
+            self.spare.push(old);
+            (self.size, self.source, self.is_new) = (next.size, next.source, true);
+        }
+    }
 }
 
 /// Owned by VLC's video thread while playing. VLC handles one picture at a time: lock, fill, display.
@@ -551,11 +593,8 @@ unsafe extern "C" fn display(opaque: Ptr, _picture: Ptr) {
     let size = if screen.planar { screen.size } else { screen.enhancer.run(&mut screen.back, screen.size, wanted) };
     {
         let mut front = screen.front.lock().unwrap();
-        std::mem::swap(&mut front.pixels, &mut screen.back);
-        front.size = size;
-        front.source = screen.size;
-        front.is_new = true;
-        front.made += 1;
+        let full = std::mem::take(&mut screen.back);
+        screen.back = front.add(Waiting { pixels: full, size, source: screen.size });
     }
     (screen.on_frame)();
 }
@@ -577,6 +616,7 @@ impl Player {
     /// Hands the newest picture to `show`, if there is one that was not shown before: its size in the stream, its size now and its pixels.
     pub fn take_frame(&self, show: impl FnOnce([usize; 2], [usize; 2], &[u8])) {
         let mut front = self.front.lock().unwrap();
+        front.advance();
         if std::mem::take(&mut front.is_new) {
             front.drawn += 1;
             let start = std::time::Instant::now();
@@ -591,7 +631,8 @@ impl Player {
 
     /// The newest picture as brightness and color apart. Nothing is copied: the drawing itself brings it to the graphics chip.
     pub fn planes(&self) -> Option<crate::yuv::Picture> {
-        let front = self.front.lock().unwrap();
+        let mut front = self.front.lock().unwrap();
+        front.advance();
         (front.planar && front.made > 0).then(|| {
             let shared = self.front.clone();
             crate::yuv::Picture::new(front.size, move |upload| {
@@ -606,7 +647,12 @@ impl Player {
         })
     }
 
-    /// Brightness of the newest picture, one byte each, with the length of a line in memory.
+    /// More pictures wait for the next refresh of the screen.
+    pub fn has_waiting(&self) -> bool {
+        !self.front.lock().unwrap().waiting.is_empty()
+    }
+
+    /// Brightness of the picture in view, one byte each, with the length of a line in memory.
     pub fn with_brightness<T>(&self, work: impl FnOnce([usize; 2], usize, &[u8]) -> T) -> Option<T> {
         let front = self.front.lock().unwrap();
         (front.planar && front.made > 0).then(|| work(front.size, crate::yuv::pitch(front.size[0]), &front.pixels[crate::yuv::parts(front.size)[0].clone()]))
@@ -627,6 +673,7 @@ impl Player {
             let mut raw = RawStats::default();
             if (api.media_get_stats)(media, &mut raw) != 0 {
                 stats.bitrate = raw.demux_bitrate * 8.0;
+                (stats.read, stats.used) = (raw.read_bytes, raw.demux_read_bytes);
                 stats.late = raw.lost.into();
                 stats.broken = i64::from(raw.demux_corrupted) + i64::from(raw.demux_discontinuity);
                 stats.lost_sound = raw.lost_buffers.into();
@@ -641,7 +688,7 @@ impl Player {
                 }
                 if track.kind == 1 {
                     let v = &*track.video;
-                    stats.video = codec(track.codec);
+                    (stats.video, stats.width) = (codec(track.codec), v.width);
                     stats.fps = if v.fps_den > 0 { v.fps_num as f32 / v.fps_den as f32 } else { 0.0 };
                 } else if track.kind == 0 && (stats.audio.is_empty() || track.id == playing) {
                     let a = &*track.video.cast::<AudioTrack>();
@@ -904,7 +951,34 @@ fn track_name(name: &str, number: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, Tracks, Vlc, track_name};
+    use super::{Front, State, Tracks, Vlc, Waiting, track_name};
+
+    /// On a television box: pictures in line lose nothing when two come at once, and never run far behind.
+    #[test]
+    fn shows_every_picture_once_and_in_order() {
+        let picture = |n: u8| Waiting { pixels: vec![n; 4], size: [n.into(), 1], source: [n.into(), 1] };
+        let mut front = Front { planar: true, ..Default::default() };
+        let mut shown = vec![];
+        let mut draw = |front: &mut Front| {
+            front.advance();
+            if std::mem::take(&mut front.is_new) {
+                shown.push(front.pixels[0]);
+            }
+        };
+        for n in [1, 2] {
+            front.add(picture(n));
+        }
+        draw(&mut front);
+        draw(&mut front);
+        draw(&mut front);
+        for n in 3..8 {
+            front.add(picture(n));
+        }
+        (0..4).for_each(|_| draw(&mut front));
+        assert_eq!(shown, [1, 2, 5, 6, 7]);
+        // No more memory than there are places for.
+        assert!(front.spare.len() <= 5, "{}", front.spare.len());
+    }
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
