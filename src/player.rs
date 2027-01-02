@@ -33,6 +33,8 @@ pub struct PlayerScreen {
     taps: Taps,
     saved: Instant,
     has_played: bool,
+    /// VLC also counts time when it only jumped to where the viewer was; this is about what was on the screen.
+    had_picture: bool,
     paused: bool,
     suspended: bool,
     /// Tracks the viewer chose; kept when the stream starts again.
@@ -194,6 +196,7 @@ impl PlayerScreen {
             taps: Taps::default(),
             saved: now,
             has_played: false,
+            had_picture: false,
             paused: false,
             suspended: false,
             chosen: [None; 2],
@@ -545,7 +548,17 @@ impl PlayerScreen {
         self.progress().map(|(position, length)| Outcome::Save(position, length))
     }
 
+    /// A film or episode of which there never was a picture.
+    pub fn never_started(&self) -> bool {
+        self.error.is_some() && !self.had_picture && !self.is_live()
+    }
+
+    pub fn explain(&mut self, message: &str) {
+        self.error = Some(message.to_owned());
+    }
+
     fn fail(&mut self, message: &str) {
+        self.had_picture |= self.player.as_ref().is_some_and(|p| p.stats().made > 0);
         self.recording = None;
         self.player = None;
         self.error = Some(message.to_owned());

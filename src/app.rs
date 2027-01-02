@@ -307,6 +307,8 @@ enum Question {
 enum Message {
     Imported { playlist: Playlist, is_new: bool, result: Result<(usize, Result<usize>)> },
     GuideRefreshed,
+    /// The list was brought up to date without the viewer asking.
+    ListRefreshed(Result<Playlist>),
     /// A planned recording started or ended.
     PlanChanged,
     /// What is recorded on the server of this playlist, and what there is to tell after something was asked.
@@ -555,6 +557,33 @@ impl App {
         }
     }
 
+    /// The server gives films other numbers now and then; an old list then asks for what is no longer there. So the list is
+    /// never older than a day, and a film that does not start brings it up to date at once.
+    fn refresh_old_list(&mut self) {
+        let failed = self.player.as_ref().is_some_and(PlayerScreen::never_started);
+        let (age, pause) = if failed { (10 * 60, 10 * 60) } else { (24 * 3600, 3600) };
+        if self.busy.is_some() || (self.player.is_some() && !failed) || self.list_tried.is_some_and(|t| t.elapsed().as_secs() < pause) {
+            return;
+        }
+        let Some(mut playlist) = self.playlist.clone().filter(|p| p.refreshed < now() - age && !import::is_file(&p.source)) else { return };
+        self.list_tried = Some(Instant::now());
+        if let (true, Some(player)) = (failed, &mut self.player) {
+            player.explain(t!("This film can't be played. Your list is being refreshed, then the app tries again.", "Deze film start niet. Je lijst wordt bijgewerkt, daarna probeert de app het opnieuw."));
+        }
+        let path = self.db_path.clone();
+        self.spawn(move || Message::ListRefreshed(Db::open(&path).and_then(|mut db| import::import_playlist(&mut db, &mut playlist)).map(|_| playlist)));
+    }
+
+    /// The film that did not start, with the address it has now.
+    fn try_film_again(&mut self) {
+        let Some(old) = self.player.as_ref().filter(|p| p.never_started() && p.item().kind == Kind::Movie).map(|p| p.item().clone()) else { return };
+        let Some(playlist) = self.playlist.as_ref().map(|p| p.id) else { return };
+        let found = self.db.find(&Query { playlist, profile: self.profile, kind: old.kind, search: &old.name, group: None, language: None, filter: Filter::All, order: Order::default() }, 0, 50);
+        if let Some(new) = self.check(found).into_iter().find(|i| i.name == old.name && i.url != old.url) {
+            self.play(new, None, false);
+        }
+    }
+
     fn refresh_old_guide(&self) {
         let Some(playlist) = self.playlist.clone().filter(|p| p.epg_url.is_some() && p.epg_refreshed < now() - 12 * 3600) else { return };
         let path = self.db_path.clone();
@@ -687,6 +716,14 @@ impl App {
                     let result = self.reload();
                     self.check(result);
                 }
+                Message::ListRefreshed(Ok(_)) => {
+                    let result = self.reload();
+                    self.check(result);
+                    self.home.hero = None;
+                    self.try_film_again();
+                }
+                // Offline for a moment: the stored list stays, and the next try comes by itself.
+                Message::ListRefreshed(Err(error)) => log::warn!("list: {error:#}"),
                 Message::PlanChanged => self.find_recordings(),
                 Message::Server { playlist, result, told } if self.playlist.as_ref().is_some_and(|p| p.id == playlist) => {
                     match result {
@@ -2663,6 +2700,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.handle_messages();
         self.follow_server();
+        self.refresh_old_list();
         let server = self.records_on_server();
         if let Some(player) = &mut self.player {
             let id = player.item().remote_id.clone();
