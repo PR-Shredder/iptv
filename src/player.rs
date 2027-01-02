@@ -5,7 +5,7 @@ use crate::db::{Item, Kind, Program, now};
 use crate::intro::{self, Finder};
 use crate::loaded::Loaded;
 use crate::{enhance, glass, platform, remote, upscale, window, yuv};
-use crate::vlc::{Player, State, Stats, Tracks, Vlc};
+use crate::vlc::{HARDWARE, Player, State, Stats, Tracks, Vlc};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
@@ -659,6 +659,8 @@ impl PlayerScreen {
             if self.loaded.ahead() > 0 { tf!("buffer {} s", "buffer {} s", self.loaded.ahead() / 1000) } else { String::new() },
             tf!("errors {}", "fouten {}", s.broken + s.lost_sound),
             platform::refresh_rate().map_or(String::new(), |hz| tf!("screen {} Hz", "scherm {} Hz", hz.round())),
+            // Who takes the pictures out of the stream.
+            if !cfg!(target_os = "android") { String::new() } else if HARDWARE.load(Ordering::Relaxed) { t!("video chip", "videochip").into() } else { "processor".into() },
             format!("{:.1} ms {}", s.upload, if player.is_planar() { "YUV" } else { "RGBA" }),
         ];
         let text = text.into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("   |   ");

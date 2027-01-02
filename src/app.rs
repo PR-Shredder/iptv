@@ -16,6 +16,7 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
@@ -2336,6 +2337,14 @@ impl App {
                 ui.label(RichText::new(t!("Makes movies run more smoothly. The television can go black for a moment when a video starts or stops.", "Hierdoor lopen films vloeiender. De tv kan even zwart worden als een video start of stopt.")).color(MUTED));
                 if let Some(on) = on_off(ui, self.player_settings.match_rate) {
                     actions.push(Action::Switch("no_match_rate", !on));
+                }
+            }
+            if cfg!(target_os = "android") {
+                ui.add_space(28.0);
+                ui.heading(t!("Use the video chip", "Videochip gebruiken"));
+                ui.label(RichText::new(t!("Needed for smooth pictures. Turn it off only when the picture stays black or has wrong colors.", "Nodig voor vloeiend beeld. Zet dit alleen uit als het beeld zwart blijft of verkeerde kleuren heeft.")).color(MUTED));
+                if let Some(on) = on_off(ui, crate::vlc::HARDWARE.load(Ordering::Relaxed)) {
+                    actions.push(Action::Switch("no_video_chip", !on));
                 }
             }
             self.update_section(ui, actions);

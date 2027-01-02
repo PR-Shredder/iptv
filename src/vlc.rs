@@ -6,6 +6,7 @@ use libloading::Library;
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 type Ptr = *mut c_void;
@@ -374,6 +375,13 @@ impl Vlc {
                 let option = CString::new(format!(":start-time={}", start_ms / 1000))?;
                 (api.media_add_option)(media, option.as_ptr());
             }
+            // VLC only uses the video chip of an Android device when asked; without it the processor does all the work, and a
+            // simple box shows 15 of the 60 pictures per second of a Full HD channel. What the chip can't do, VLC still does itself.
+            if cfg!(target_os = "android") && HARDWARE.load(Ordering::Relaxed) {
+                for option in [c":codec=mediacodec_ndk,mediacodec_jni,all", c":no-mediacodec-dr"] {
+                    (api.media_add_option)(media, option.as_ptr());
+                }
+            }
             // In kB. Twice what VLC takes itself: about a minute of a film, against short trouble with the connection.
             (api.media_add_option)(media, c":prefetch-buffer-size=32768".as_ptr());
             let player = (api.media_player_new_from_media)(media);
@@ -474,6 +482,9 @@ unsafe fn open_library() -> Result<Library> {
 unsafe fn open_library() -> Result<Library> {
     Ok(unsafe { Library::new("libvlc.so.5")? })
 }
+
+/// The viewer can turn the video chip off, for a device where it gives a wrong picture. Counts from the next start of a stream.
+pub static HARDWARE: AtomicBool = AtomicBool::new(true);
 
 /// The pictures for the interface: the one in view and those that wait for their turn.
 #[derive(Default)]
