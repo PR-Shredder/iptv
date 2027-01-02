@@ -1,25 +1,31 @@
 # Wat er nieuw is op branch `daylit`
 
-Dit bestand hoort bij de branch `daylit` en wordt bij elke levering vernieuwd. Gebouwd op versie 0.9.6.
+Dit bestand hoort bij de branch `daylit` en wordt bij elke levering vernieuwd. Gebouwd op versie 0.9.7; `main` is er al in samengevoegd.
 
 ## Nieuw (2-1-2027)
 
-- **Beelden in de rij:** op een tv-kastje wachten hoogstens drie beelden op hun beurt. Eerst was er plek voor één, en ging een beeld verloren als er twee vlak na elkaar kwamen. Zie `Front` in `src/vlc.rs`.
-- **Scherm aanpassen aan de video (alleen tv):** in de speler ververst het scherm net zo vaak als de video beelden heeft, of een geheel aantal keer. Uit te zetten bij Instellingen. Zie `match_rate` in `src/platform.rs`.
-- **Wat al geladen is:** lichtrood op de tijdbalk en in seconden in de infobalk. Het is een schatting uit de bytes die VLC telt, zie `src/loaded.rs`. VLC mag nu 32 MB vooruit lezen in plaats van 16 MB. De infobalk toont op Android ook de verversing van het scherm.
-- **Spoelen met de afstandsbediening:** OK op de tijdbalk, dan links en rechts voor 5 seconden. Vasthouden gaat steeds sneller. OK is klaar, Terug gaat naar de oude plek.
-- **Klein beeld:** na Terug staat de keuze op de sluitknop. Vanaf de rechterkant van een scherm gaat rechts er weer heen.
-- **Toetsenbord in de app, alleen op een tv:** zie `src/keyboard.rs`. Bij Zoeken staat het naast de resultaten. Alle velden lopen via `remote::text_field`.
-- **Afstandsbediening:** menu's sluiten na OK. De toetsen vooruit, terug, play, pauze, stop, volgende en zender op en neer werken. De rand om de keuze is ook op witte knoppen te zien.
+- **Videochip op Android:** de app vroeg VLC nooit om de videochip, dus de processor deed al het werk. Op de Xsarius bleven er van 60 beelden per seconde 15 over. Nu doet de chip het, en wat de chip niet kan doet de processor. Uit te zetten bij Instellingen. Zie `HARDWARE` in `src/vlc.rs`.
+- **Android werkt zichzelf bij:** de app haalt een nieuwe versie op en vraagt dan om te installeren, met 30 seconden bedenktijd. Uitstellen kan met 4 uur of een dag. Hij vraagt het nooit tijdens kijken of opnemen, en niet als er binnen 15 minuten een opname begint. Zie `ask_update` in `src/app.rs` en `fetch_update` in `src/platform.rs`.
+- **Afspeellijst blijft actueel:** de app werkt de lijst elke dag bij. Start een film niet, dan gebeurt dat meteen en probeert de app het daarna zelf opnieuw. Zie `refresh_old_list` in `src/app.rs`.
+- **Afleveringen in rijen en kolommen:** lange seizoenen staan in delen van 24. De pagina opent bij de aflevering waar je gebleven was.
+- **Favorieten leren mee:** wat je het meest kijkt staat vooraan. In de lijst kies je Meest bekeken, Laatst bekeken of A tot Z, en de categorieën zijn alleen die van je favorieten. Aan het eind van een volle rij staat een kaart "Alles".
+- **Buffer in kleur in de infobalk:** groen, oranje of rood, bij films en afleveringen.
+- **Toetsenbord op de tv:** toont voor welk veld je typt.
+- **Bovenbalk:** wat erachter langs schuift is niet meer te lezen.
 
-## Voorgestelde versie
+Het werk staat in losse commits, een per onderdeel. Er is een nieuwe test die met een nagebootste afstandsbediening over schermen loopt (`a_viewer_never_loses_the_choice`).
 
-0.9.7
+## Versie
 
-## Controleren na het bouwen
+0.9.8, staat al in `Cargo.toml` en `Cargo.lock`. Samenvoegen met `main` en pushen is genoeg om te bouwen.
 
-- Xsarius: 24, 25 en 50 fps in Full HD, elk een paar minuten. Gemist loopt na de start niet verder op, en beeld en geluid blijven gelijk.
-- Xsarius: bij Info over de stream staat "scherm 24 Hz" of "50 Hz" als de tv dat kan.
-- Xsarius: voeg met alleen de afstandsbediening een afspeellijst toe, zoek een film, spoel erin, ga terug en sluit het kleine beeld.
-- Telefoon: het eigen toetsenbord verschijnt niet, en vegen en tikken werken als voorheen.
+## Getest
 
+Alle tests zijn groen. De schermen zijn bekeken in de tv-stand op Linux, met een nagebootste aanbieder. De APK bouwt voor beide processors (arm64 en armv7).
+
+## Niet getest, dus controleren na het bouwen
+
+- Xsarius: een zender van 50 beelden per seconde en NL | OPENHAARD (60). Met Info over de stream aan staat er "videochip", en gemist loopt na de start niet verder op.
+- Xsarius en telefoon: klopt de kleur van het beeld met de videochip? Zo niet, zet "Videochip gebruiken" uit en laat het weten.
+- Android: het bijwerken zelf kan pas met de versie hierna worden geprobeerd. Android vraagt elke keer om bevestiging, en de eerste keer ook of PulseTv apps mag installeren. Zonder Java-code kan dat niet stiller.
+- De vraag om bij te werken is nog niet op een scherm gezien.
