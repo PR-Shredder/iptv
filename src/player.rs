@@ -3,6 +3,7 @@
 use crate::app::{ACCENT, BADGE, FULL, bar, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
 use crate::db::{Item, Kind, Program, now};
 use crate::intro::{self, Finder};
+use crate::loaded::Loaded;
 use crate::{enhance, glass, platform, remote, upscale, window, yuv};
 use crate::vlc::{Player, State, Stats, Tracks, Vlc};
 use eframe::egui::epaint::RectShape;
@@ -23,6 +24,9 @@ pub struct PlayerScreen {
     length: i64,
     /// Slider value while dragging.
     dragging: Option<i64>,
+    /// The time bar was opened with OK on the remote: left and right move through the film.
+    search: Option<Search>,
+    loaded: Loaded,
     controls_until: Instant,
     /// Hidden with a tap, so they stay away while paused too.
     hidden: bool,
@@ -74,6 +78,9 @@ const OFF: i64 = 0;
 const BEST: i64 = 1;
 const FSR: i64 = 2;
 
+/// The part of a film that is loaded and not yet seen, on the time bar.
+const LOADED: Color32 = Color32::from_rgb(0xFF, 0x8F, 0x87);
+
 /// Quality of upscaling until the viewer chooses another.
 pub const QUALITY: i64 = 60;
 /// The setting for no subtitles at all.
@@ -100,6 +107,34 @@ pub struct Settings {
     pub autoplay: bool,
     /// The grey bar with what plays and how well.
     pub info: bool,
+    /// On a television: refresh the screen as often as the video has pictures.
+    pub match_rate: bool,
+}
+
+/// Moving through the time bar with the remote.
+struct Search {
+    /// Where "back" returns to.
+    from: i64,
+    /// How many steps left or right was held.
+    held: u32,
+    /// The film jumped already.
+    went: bool,
+    /// Since when the last step waits to be carried out.
+    moved: Option<Instant>,
+}
+
+/// The film jumps when the viewer stops pressing, not at every step.
+const SETTLE: Duration = Duration::from_millis(450);
+
+/// How far one step goes: 5 seconds, and faster while the button is held, but never through a short film in no time.
+fn step(held: u32, length: i64) -> i64 {
+    let times = match held {
+        0..=5 => 1,
+        6..=20 => 2,
+        21..=45 => 4,
+        _ => 12,
+    };
+    (5_000 * times).min((length / 150).max(5_000))
 }
 
 pub enum Outcome {
@@ -135,6 +170,8 @@ impl PlayerScreen {
             position: start,
             length: 0,
             dragging: None,
+            search: None,
+            loaded: Loaded::default(),
             controls_until: now + Duration::from_secs(4),
             hidden: false,
             taps: Taps::default(),
@@ -187,6 +224,8 @@ impl PlayerScreen {
         self.error = None;
         self.paused = false;
         self.recording = None;
+        self.loaded = Loaded::default();
+        self.search = None;
         (self.measured, self.missed, self.seconds, self.rates) = ((Stats::default(), Instant::now()), 0.0, 0, [0.0; 2]);
         let started = match vlc {
             Ok(vlc) => {
@@ -253,6 +292,7 @@ impl PlayerScreen {
             self.start(vlc, ctx);
         }
         self.update(&mut outcomes);
+        self.measure();
         if self.has_played {
             self.choose_languages();
         }
@@ -561,6 +601,9 @@ impl PlayerScreen {
         let slot = self.slot_now();
         let Some(player) = &self.player else { return };
         let Some(picture) = player.planes() else { return };
+        if player.has_waiting() {
+            ui.ctx().request_repaint();
+        }
         let (size, seen) = player
             .with_brightness(|size, line, light| (size, slot.is_some().then(|| (intro::look(size, line, light), intro::looks_like_credits(size, line, light)))))
             .unwrap_or_default();
@@ -576,23 +619,35 @@ impl PlayerScreen {
         ui.painter().add(yuv::shape(place, radius, picture));
     }
 
+    /// Once a second: how well it plays, and how much is loaded.
+    fn measure(&mut self) {
+        let Some(player) = self.player.as_ref().filter(|_| self.measured.1.elapsed() >= Duration::from_secs(1)) else { return };
+        let (new, seconds) = (player.stats(), self.measured.1.elapsed().as_secs_f32());
+        let old = std::mem::replace(&mut self.measured.0, new);
+        self.measured.1 = Instant::now();
+        let now = &self.measured.0;
+        let rate = |now: i64, old: i64| (now - old).max(0) as f32 / seconds;
+        // What VLC had ready or threw away because it was late, and what of that reached the screen.
+        self.rates = [rate(now.made + now.late, old.made + old.late), rate(now.drawn, old.drawn)];
+        // The first seconds something is always passed over, while it starts.
+        self.seconds += 1;
+        if self.seconds > 3 && state_plays(player) && self.rates[0] - self.rates[1] > 1.5 {
+            self.missed += (self.rates[0] - self.rates[1]) * seconds;
+        }
+        if self.has_played && !self.is_live() {
+            self.loaded.measure(now.read, now.used, self.position, now.width);
+        }
+    }
+
+    /// Pictures per second of the stream, for the screen; 0 leaves the screen as it is, nothing means not known yet.
+    pub fn fps(&self) -> Option<f32> {
+        let fps = self.measured.0.fps;
+        if self.settings.match_rate { (self.has_played && fps > 0.0).then_some(fps) } else { Some(0.0) }
+    }
+
     /// What plays and how well, in a grey bar over the picture.
     fn info_bar(&mut self, ui: &mut Ui, area: Rect, below: f32) {
         let Some(player) = &self.player else { return };
-        if self.measured.1.elapsed() >= Duration::from_secs(1) {
-            let (new, seconds) = (player.stats(), self.measured.1.elapsed().as_secs_f32());
-            let old = std::mem::replace(&mut self.measured.0, new);
-            self.measured.1 = Instant::now();
-            let now = &self.measured.0;
-            let rate = |now: i64, old: i64| (now - old).max(0) as f32 / seconds;
-            // What VLC had ready or threw away because it was late, and what of that reached the screen.
-            self.rates = [rate(now.made + now.late, old.made + old.late), rate(now.drawn, old.drawn)];
-            // The first seconds something is always passed over, while it starts.
-            self.seconds += 1;
-            if self.seconds > 3 && state_plays(player) && self.rates[0] - self.rates[1] > 1.5 {
-                self.missed += (self.rates[0] - self.rates[1]) * seconds;
-            }
-        }
         let (s, [came, shown]) = (&self.measured.0, self.rates);
         let text = [
             format!("{} {}×{}", s.video, s.size[0], s.size[1]),
@@ -601,7 +656,9 @@ impl PlayerScreen {
             tf!("{} Mbit/s", "{} Mbit/s", format!("{:.1}", s.bitrate)),
             s.audio.clone(),
             tf!("waited {}x", "gewacht {}x", self.waits),
+            if self.loaded.ahead() > 0 { tf!("buffer {} s", "buffer {} s", self.loaded.ahead() / 1000) } else { String::new() },
             tf!("errors {}", "fouten {}", s.broken + s.lost_sound),
+            platform::refresh_rate().map_or(String::new(), |hz| tf!("screen {} Hz", "scherm {} Hz", hz.round())),
             format!("{:.1} ms {}", s.upload, if player.is_planar() { "YUV" } else { "RGBA" }),
         ];
         let text = text.into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("   |   ");
@@ -645,7 +702,9 @@ impl PlayerScreen {
 
     fn seek(&mut self, ms: i64) {
         if let Some(player) = self.player.as_ref().filter(|_| self.length > 0 && !self.is_live()) {
-            self.position = ms.clamp(0, self.length);
+            let to = ms.clamp(0, self.length);
+            self.loaded.jump(to - self.position);
+            self.position = to;
             player.seek(self.position);
         }
     }
@@ -654,12 +713,78 @@ impl PlayerScreen {
         Instant::now() < self.controls_until
     }
 
+    /// The time bar is open: left and right move through the film, and "back" returns to where it was.
+    fn search_keys(&mut self, ctx: &egui::Context) {
+        let steps: Vec<(i64, bool)> = ctx.input(|i| {
+            let side = |key| match key {
+                Key::ArrowLeft => -1,
+                Key::ArrowRight => 1,
+                _ => 0,
+            };
+            i.events.iter().filter_map(|e| if let egui::Event::Key { key, pressed: true, repeat, .. } = e { Some((side(*key), *repeat)) } else { None }).filter(|s| s.0 != 0).collect()
+        });
+        let Some(search) = &mut self.search else { return };
+        for (side, repeat) in steps {
+            search.held = if repeat { search.held + 1 } else { 0 };
+            search.moved = Some(Instant::now());
+            self.dragging = Some((self.dragging.unwrap_or(self.position) + side * step(search.held, self.length)).clamp(0, self.length));
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::BrowserBack) || i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            let (from, went) = (search.from, search.went);
+            (self.search, self.dragging) = (None, None);
+            if went {
+                self.seek(from);
+            }
+        } else if let Some(moved) = search.moved {
+            match SETTLE.checked_sub(moved.elapsed()) {
+                Some(wait) if !wait.is_zero() => ctx.request_repaint_after(wait),
+                _ => {
+                    (search.moved, search.went) = (None, true);
+                    self.settle();
+                }
+            }
+        }
+    }
+
+    fn settle(&mut self) {
+        if let Some(to) = self.dragging.take() {
+            self.seek(to);
+        }
+    }
+
+    fn end_search(&mut self) {
+        if self.search.take().is_some() {
+            self.settle();
+        }
+    }
+
     /// With the buttons in view the arrows move between them. Without, they skip or change the channel, and OK only shows the buttons.
     fn remote_keys(&mut self, ctx: &egui::Context, visible: bool, outcomes: &mut Vec<Outcome>) {
+        if self.search.is_some() {
+            if visible {
+                self.search_keys(ctx);
+            } else {
+                self.end_search();
+            }
+        }
         let mut pressed = |key| ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, key));
         let [left, right, up, down] = [Key::ArrowLeft, Key::ArrowRight, Key::ArrowUp, Key::ArrowDown].map(&mut pressed);
         if pressed(Key::MediaPlayPause) {
             self.toggle_pause();
+        }
+        if pressed(Key::MediaStop) {
+            outcomes.push(Outcome::Ended);
+        }
+        let skip = i64::from(pressed(remote::FASTER)) - i64::from(pressed(remote::SLOWER));
+        if skip != 0 {
+            self.seek(self.position + skip * 10_000);
+        }
+        let channel = i32::from(pressed(Key::PageUp)) - i32::from(pressed(Key::PageDown));
+        if channel != 0 && self.is_live() && self.recording.is_none() {
+            outcomes.push(Outcome::Channel(channel));
+        }
+        if pressed(Key::MediaTrackNext) && self.has_next {
+            outcomes.push(Outcome::Next);
         }
         if visible {
             if !self.paused && self.error.is_none() && pressed(Key::BrowserBack) {
@@ -797,10 +922,12 @@ impl PlayerScreen {
         let painter = ui.painter().clone();
         let number = |at, align, text: String| painter.text(at, align, text, FontId::proportional(14.0), Color32::WHITE).width();
         let track = |from: f32, to: f32| Rect::from_min_max(pos2(from, bar.center().y - 12.0), pos2(to, bar.center().y + 12.0));
-        let draw = |track: Rect, part: f32, thick: f32| {
+        // What was seen in white, over what is loaded already, over the rest.
+        let draw = |track: Rect, part: f32, loaded: f32, thick: f32| {
             let line = Rect::from_center_size(track.center(), vec2(track.width(), thick));
-            painter.rect_filled(line, thick / 2.0, Color32::from_white_alpha(70));
-            painter.rect_filled(line.with_max_x(line.left() + line.width() * part.clamp(0.0, 1.0)), thick / 2.0, Color32::WHITE);
+            for (part, color) in [(1.0, Color32::from_white_alpha(60)), (loaded, LOADED), (part, Color32::WHITE)] {
+                painter.rect_filled(line.with_max_x(line.left() + line.width() * part.clamp(0.0, 1.0)), thick / 2.0, color);
+            }
         };
         if self.is_live() {
             painter.circle_filled(bar.left_center() + vec2(20.0, 0.0), 4.0, ACCENT);
@@ -808,13 +935,13 @@ impl PlayerScreen {
             if let Some(p) = programme {
                 let start = left + 18.0 + number(pos2(left + 18.0, bar.center().y), Align2::LEFT_CENTER, time_of(p.start));
                 let end = bar.right() - 18.0 - number(bar.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, time_of(p.end));
-                draw(track(start + 12.0, end - 12.0), p.part(now()), 5.0);
+                draw(track(start + 12.0, end - 12.0), p.part(now()), 0.0, 5.0);
             }
             return;
         }
         let shown = self.dragging.unwrap_or(self.position);
         // Fixed room for the numbers, so the bar does not move while they change.
-        let room = if self.length >= 3_600_000 { 84.0 } else { 62.0 };
+        let room = if self.length >= 3_600_000 { 90.0 } else { 70.0 };
         number(bar.left_center() + vec2(18.0, 0.0), Align2::LEFT_CENTER, clock(shown));
         number(bar.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, format!("-{}", clock(self.length - shown)));
         let track = track(bar.left() + room, bar.right() - room);
@@ -829,7 +956,32 @@ impl PlayerScreen {
         {
             self.seek(value);
         }
-        draw(track, shown as f32 / self.length as f32, if response.hovered() || response.dragged() || response.has_focus() { 9.0 } else { 5.0 });
+        if self.search.is_some() && !response.has_focus() {
+            self.end_search();
+        } else if response.clicked() && response.interact_pointer_pos().is_none() && remote::active() {
+            // OK on the remote.
+            if self.search.is_some() {
+                self.end_search();
+            } else {
+                self.search = Some(Search { from: self.position, held: 0, went: false, moved: None });
+                self.message = Some((t!("Left and right: 5 seconds. Hold to go faster.", "Links en rechts: 5 seconden. Houd vast voor sneller."), Instant::now()));
+            }
+        }
+        remote::keeps_sideways(&response, self.search.is_some());
+        let part = |ms: i64| ms as f32 / self.length as f32;
+        let loaded = match self.loaded.ahead() {
+            0 => 0.0,
+            ahead => part(self.position + ahead),
+        };
+        draw(track, part(shown), loaded, if self.search.is_some() { 12.0 } else if response.hovered() || response.dragged() || response.has_focus() { 9.0 } else { 5.0 });
+        if self.search.is_some() {
+            let knob = pos2(track.left() + track.width() * part(shown), track.center().y);
+            painter.circle_filled(knob, 11.0, ACCENT);
+            painter.circle_filled(knob, 4.0, Color32::WHITE);
+            let pill = Rect::from_center_size(pos2(knob.x, bar.top() - 24.0), vec2(104.0, 36.0));
+            painter.rect_filled(pill, 18.0, ACCENT);
+            painter.text(pill.center(), Align2::CENTER_CENTER, clock(shown), FontId::new(18.0, semibold()), Color32::WHITE);
+        }
     }
 
     /// Picture, subtitles, sound and volume, from right to left.
@@ -1085,6 +1237,9 @@ fn panel(ui: &Ui, rect: Rect, radius: f32) {
 fn menu(button: &egui::Response, title: &str, stays: bool, content: impl FnOnce(&mut Ui)) {
     let close = if stays { egui::PopupCloseBehavior::CloseOnClickOutside } else { egui::PopupCloseBehavior::CloseOnClick };
     egui::Popup::menu(button).close_behavior(close).align(egui::RectAlign::TOP_END).gap(12.0).width(290.0).frame(egui::Frame::NONE).show(|ui| {
+        if stays {
+            remote::menu_stays(ui.ctx());
+        }
         let behind = ui.painter().add(egui::Shape::Noop);
         let inner = egui::Frame::new().inner_margin(14.0).show(ui, |ui| {
             ui.style_mut().visuals.override_text_color = Some(Color32::WHITE);
@@ -1107,7 +1262,7 @@ fn slider(ui: &mut Ui, value: &mut i64, label: &str) -> bool {
     ui.visuals_mut().widgets.inactive.bg_fill = Color32::from_white_alpha(70);
     let response = ui.add(egui::Slider::new(value, 0..=100).suffix("%").trailing_fill(true));
     response.widget_info(|| egui::WidgetInfo::slider(true, *value as f64, label));
-    remote::keeps_sideways(&response);
+    remote::keeps_sideways(&response, true);
     response.drag_stopped() || (response.changed() && !response.dragged())
 }
 
@@ -1222,6 +1377,15 @@ impl Taps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn holding_goes_faster_but_not_through_a_short_film() {
+        let two_hours = 7_200_000;
+        assert_eq!(super::step(0, two_hours), 5_000);
+        assert!((0..60).map(|held| super::step(held, two_hours)).is_sorted());
+        assert_eq!(super::step(100, two_hours), 48_000);
+        assert_eq!(super::step(100, 300_000), 5_000);
+    }
 
     #[test]
     fn finds_the_language_from_last_time() {

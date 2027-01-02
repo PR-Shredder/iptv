@@ -2,7 +2,7 @@
 //!
 //! egui kan zelf ook met pijltjes, maar springt dan naar wat verborgen is en kent geen menu's of plaatsen.
 
-use crate::platform;
+use crate::{keyboard, platform};
 use eframe::egui::{self, Context, Id, Key, LayerId, Order, Rect, Response, Sense, Ui, Vec2, epaint::MarginF32, vec2};
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -30,6 +30,12 @@ struct Notes {
     start: Option<Id>,
     /// Uses left and right itself.
     sideways: Option<Id>,
+    /// A menu that closes after a choice was open before this pass. egui only does that for a mouse or finger.
+    menu: bool,
+    /// The ring was drawn already in this pass.
+    shown: bool,
+    /// See `corner`.
+    corner: Option<Id>,
     /// Got the focus in this pass, so it must come into view.
     moved: Option<Id>,
     /// The text field that is being typed in.
@@ -47,6 +53,8 @@ fn note(ctx: &Context, change: impl FnOnce(&mut Notes)) {
 #[derive(Default)]
 pub struct Remote {
     place: Option<Id>,
+    /// That place is the keyboard.
+    typing: bool,
     last: Option<Id>,
     /// The focus is only on the first thing there was, until the place to begin appears.
     for_now: bool,
@@ -73,7 +81,8 @@ impl Remote {
                 SEEN.store(false, Ordering::Relaxed);
             }
         }
-        note(ctx, |n| n.moved = None);
+        let menu = egui::Popup::is_any_open(ctx);
+        note(ctx, |n| (n.moved, n.shown, n.menu) = (None, false, menu));
         if !active() {
             return;
         }
@@ -81,7 +90,9 @@ impl Remote {
         let (layer, widgets) = reachable(ctx, false);
         let place = Id::unique((place, layer));
         if self.place != Some(place) {
-            if let (Some(place), Some(last)) = (self.place, self.last) {
+            // The keyboard always begins in the middle.
+            let was_typing = std::mem::replace(&mut self.typing, layer.id == keyboard::layer());
+            if let (Some(place), Some(last), false) = (self.place, self.last, was_typing) {
                 self.places.insert(place, last);
             }
             self.place = Some(place);
@@ -103,8 +114,18 @@ impl Remote {
             }
             (Some(_), None) if self.for_now && widgets.iter().any(|w| Some(w.0) == notes.start) => notes.start,
             (Some((id, _)), Some(Way::Left | Way::Right)) if notes.sideways == Some(*id) => None,
-            (Some((id, rect)), Some(way)) if moves => next(*id, *rect, way, &widgets),
+            (Some((id, rect)), Some(way)) if moves => next(*id, *rect, way, &widgets).or_else(|| notes.corner.filter(|c| way == Way::Right && c != id && widgets.iter().any(|w| w.0 == *c))),
             _ => None,
+        };
+        // From the right side of the keyboard to what was found beside it.
+        let found = || from.and_then(|(id, rect)| next(*id, *rect, Way::Right, &choices(ctx, LayerId::background(), false)));
+        let to = if to.is_none() && way == Some(Way::Right) && keyboard::is_beside(ctx)
+            && let Some(found) = found()
+        {
+            back(ctx);
+            Some(found)
+        } else {
+            to
         };
         if way.is_some() || (to.is_some() && to == notes.start) {
             self.for_now = false;
@@ -120,21 +141,23 @@ impl Remote {
 
 /// Everything that can be chosen, in the order it was drawn. An open menu or question keeps the focus to itself.
 fn reachable(ctx: &Context, this_pass: bool) -> (LayerId, Vec<(Id, Rect)>) {
-    let screen = ctx.content_rect();
     let top = ctx.memory(|m| m.areas().top_layer_id(Order::Foreground));
+    let others: Vec<LayerId> = ctx.viewport(|v| if this_pass { &v.this_pass.widgets } else { &v.prev_pass.widgets }.layer_ids().filter(|l| l.order == Order::Foreground).collect());
+    let menu = top.into_iter().chain(others).map(|l| (l, choices(ctx, l, this_pass))).find(|l| !l.1.is_empty());
+    menu.unwrap_or_else(|| (LayerId::background(), choices(ctx, LayerId::background(), this_pass)))
+}
+
+fn choices(ctx: &Context, layer: LayerId, this_pass: bool) -> Vec<(Id, Rect)> {
+    let screen = ctx.content_rect();
+    let fits = |w: &&egui::WidgetRect| {
+        let size = w.rect.size();
+        // Not the picture that fills the screen, a bar behind other buttons, nor a scroll bar.
+        !(w.sense.senses_drag() && size.y > 60.0) && w.enabled && w.visible && w.sense.is_focusable() && size.min_elem() > 12.0 && size.is_finite() && !(size.x > screen.width() * 0.9 && size.y > screen.height() * 0.7)
+    };
     ctx.viewport(|v| {
         let all = if this_pass { &v.this_pass.widgets } else { &v.prev_pass.widgets };
-        let of = |layer: LayerId| -> Vec<(Id, Rect)> {
-            let fits = |w: &&egui::WidgetRect| {
-                let size = w.rect.size();
-                // Not the picture that fills the screen, a bar behind other buttons, nor a scroll bar.
-                !(w.sense.senses_drag() && size.y > 60.0) && w.enabled && w.visible && w.sense.is_focusable() && size.min_elem() > 12.0 && size.is_finite() && !(size.x > screen.width() * 0.9 && size.y > screen.height() * 0.7)
-            };
-            // What is out of view can be scrolled to.
-            all.get_layer(layer).filter(fits).map(|w| (w.id, if w.interact_rect.size().min_elem() > 4.0 { w.interact_rect } else { w.rect })).collect()
-        };
-        let menu = top.into_iter().chain(all.layer_ids().filter(|l| l.order == Order::Foreground)).map(|l| (l, of(l))).find(|l| !l.1.is_empty());
-        menu.unwrap_or_else(|| (LayerId::background(), of(LayerId::background())))
+        // What is out of view can be scrolled to.
+        all.get_layer(layer).filter(fits).map(|w| (w.id, if w.interact_rect.size().min_elem() > 4.0 { w.interact_rect } else { w.rect })).collect()
     })
 }
 
@@ -180,11 +203,25 @@ pub fn start_here(response: &Response) {
 }
 
 /// This widget uses left and right itself, such as a slider.
-pub fn keeps_sideways(response: &Response) {
+pub fn keeps_sideways(response: &Response, keeps: bool) {
     if response.has_focus() {
-        note(&response.ctx, |n| n.sideways = Some(response.id));
+        note(&response.ctx, |n| n.sideways = keeps.then_some(response.id));
     }
 }
+
+/// The menu that is open now has several things to choose, so it stays.
+pub fn menu_stays(ctx: &Context) {
+    note(ctx, |n| n.menu = false);
+}
+
+/// Where right leads when there is nothing else there: the small picture in the corner.
+pub fn corner(response: &Response) {
+    note(&response.ctx, |n| n.corner = Some(response.id));
+}
+
+/// The buttons of a remote that egui has no name for; see `WithRemote` in platform.rs.
+pub const FASTER: Key = Key::F31;
+pub const SLOWER: Key = Key::F32;
 
 /// At the end of the contents of a scroll area: brings a newly chosen widget into view, with a part of what is next to it.
 pub fn follow(ui: &Ui, room: impl Into<MarginF32>) {
@@ -215,9 +252,12 @@ fn moved_within(ui: &Ui, area: Rect) -> Option<Rect> {
     (widget.layer_id == ui.layer_id() && area.expand(2.0).contains(widget.rect.center())).then_some(widget.rect)
 }
 
-/// At the end of a pass: shows where you are, also on buttons that look the same with and without focus.
+/// At the end of a pass, or before something is drawn on top: shows where you are, also on buttons that look the same with and without focus.
 pub fn show(ctx: &Context) {
-    if !active() {
+    if active() && notes(ctx).menu && ctx.input(|i| i.key_pressed(Key::Enter)) {
+        egui::Popup::close_all(ctx);
+    }
+    if !active() || notes(ctx).shown {
         return;
     }
     let Some(widget) = ctx.memory(|m| m.focused()).and_then(|id| ctx.viewport(|v| v.this_pass.widgets.get(id).copied())) else {
@@ -226,26 +266,47 @@ pub fn show(ctx: &Context) {
         }
         return;
     };
+    if widget.layer_id.id == keyboard::layer() {
+        // A chosen key turns white.
+        return;
+    }
+    note(ctx, |n| n.shown = true);
     let (size, rect) = (widget.rect.size(), widget.rect.intersect(widget.interact_rect));
     let is_round = size.y <= 52.0 || (size.x - size.y).abs() < 2.0;
-    let radius = if is_round { size.y / 2.0 } else { 14.0 };
-    let painter = ctx.layer_painter(widget.layer_id).with_clip_rect(rect.expand(4.0));
-    painter.rect_stroke(widget.rect.expand(1.0), radius, egui::Stroke::new(3.0, egui::Color32::WHITE), egui::StrokeKind::Middle);
+    // The rows of a menu are not round, and have their text close to the side.
+    let radius = if is_round && !egui::Popup::is_any_open(ctx) { size.y / 2.0 } else { 12.0 };
+    let painter = ctx.layer_painter(widget.layer_id).with_clip_rect(rect.expand(7.0));
+    // Dark between the button and the ring, or a white button would hide it.
+    for (away, color) in [(1.5, egui::Color32::BLACK), (4.5, egui::Color32::WHITE)] {
+        painter.rect_stroke(widget.rect.expand(away), radius + away, egui::Stroke::new(3.0, color), egui::StrokeKind::Middle);
+    }
 }
 
 /// A text field. With a remote, OK opens it: the keyboard would be in the way while passing by.
-pub fn text_field(ui: &mut Ui, size: impl Into<Vec2>, field: egui::TextEdit<'_>) -> Response {
+/// On a television that is the keyboard of this app, and elsewhere the one of the system.
+pub fn text_field(ui: &mut Ui, size: impl Into<Vec2>, text: &mut String, kind: Kind, field: impl FnOnce(&mut String) -> egui::TextEdit<'_>) -> Response {
     let size = size.into();
     if !active() {
-        return ui.add_sized(size, field);
+        return ui.add_sized(size, field(text));
     }
     let key = ui.next_auto_id();
     let ctx = ui.ctx().clone();
     let typing = notes(&ctx).typing == Some(key);
-    let response = ui.add_sized(size, field.interactive(typing));
+    let own = platform::tv();
+    let changed = own && keyboard::take(&ctx, key, text);
+    let mut response = ui.add_sized(size, field(text).interactive(typing && !own));
+    if changed {
+        response.mark_changed();
+    }
     let button = key.with("open");
-    if !typing {
-        if ui.interact(response.rect, button, Sense::click()).clicked() {
+    if !typing || own {
+        let opener = ui.interact(response.rect, button, Sense::click());
+        if typing && own {
+            keyboard::is_for(&opener);
+        } else if opener.clicked() {
+            if own {
+                keyboard::open(&ctx, key, text, kind);
+            }
             note(&ctx, |n| n.typing = Some(key));
             ctx.request_repaint();
         }
@@ -256,17 +317,42 @@ pub fn text_field(ui: &mut Ui, size: impl Into<Vec2>, field: egui::TextEdit<'_>)
             ctx.memory_mut(|m| m.request_focus(button));
         }
     } else if response.has_focus() {
-        keeps_sideways(&response);
+        keeps_sideways(&response, true);
     } else {
         response.request_focus();
     }
     response
 }
 
+/// What is typed in a field, for the right keys.
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Kind {
+    #[default]
+    Text,
+    Address,
+    Password,
+}
+
+/// At the end of a pass: the keyboard on a television, when a field is open.
+pub fn show_keyboard(ctx: &Context) {
+    if keyboard::show(ctx) {
+        note(ctx, |n| n.typing = None);
+    }
+}
+
+/// Room for the keyboard next to what is typed for. True while it is there.
+pub fn keyboard_in(ctx: &Context, place: Rect) -> bool {
+    keyboard::put(ctx, place)
+}
+
 /// Whether "back" only had to close the text field or menu that is open.
 pub fn back(ctx: &Context) -> bool {
     if egui::Popup::is_any_open(ctx) {
         egui::Popup::close_all(ctx);
+        return true;
+    }
+    if keyboard::close(ctx) {
+        note(ctx, |n| n.typing = None);
         return true;
     }
     let typing = active() && notes(ctx).typing.is_some() && ctx.text_edit_focused();
