@@ -59,10 +59,7 @@ if [ -d web ] && [ -z "${DRY_RUN:-}" ]; then
   [ "$answer" = 401 ] || { echo "web server answers $answer: $(journalctl -u pulsetv-web -n 4 -o cat | tr '\n' ' ' | tail -c 250)"; exit 1; }
 fi
 
-# The version last, as from then on the app offers the update.
-find site -type f ! -name version.txt | while read -r file; do install -D -m 644 "$file" "$W/${file#site/}"; done
-[ ! -f site/version.txt ] || install -m 644 site/version.txt "$W/version.txt"
-# Whoever is still downloading the previous version can finish.
+# Whoever is still downloading the previous version can finish. Before the new files, as the site holds about 1 GB.
 if [ -n "$release" ] || [ "${DAYLIT_STAGE:-}" = test ]; then
   for dir in "$W"/download/*/; do
     name=$(basename "$dir")
@@ -71,6 +68,11 @@ if [ -n "$release" ] || [ "${DAYLIT_STAGE:-}" = test ]; then
     echo "removed $name"
   done
 fi
+
+# The version last, as from then on the app offers the update.
+find site -type f ! -name version.txt ! -path site/index.html | while read -r file; do install -D -m 644 "$file" "$W/${file#site/}"; done
+install -m 644 site/index.html "$W/index.html"
+[ ! -f site/version.txt ] || install -m 644 site/version.txt "$W/version.txt"
 chown -R "$owner" "$W"
 find "$W" -type d -exec chmod 755 {} +
 echo "PulseTv $version in place"
