@@ -4,6 +4,7 @@ use crate::db::{Db, Filter, Item, Kind, PlanState, Planned, Playlist, Profile, P
 use crate::player::{self, Outcome, PlayerScreen, clock};
 use crate::recording::{self, Recording};
 use crate::schedule;
+use crate::server;
 use crate::vlc::Vlc;
 use crate::update::{self, Update};
 use crate::xtream::{self, Info};
@@ -119,6 +120,14 @@ enum Tab {
     Search,
     Manage,
     Recordings,
+}
+
+/// Sizes to choose from, in percent.
+const SIZES: [i64; 7] = [60, 70, 80, 90, 100, 115, 130];
+
+/// Height of a television in points: 540 as Android TV itself does it, more when everything is smaller.
+fn tv_height(size: i64) -> f32 {
+    54000.0 / size as f32
 }
 
 /// Elsewhere the browser downloads an update, and the viewer installs it.
@@ -241,6 +250,10 @@ enum Action {
     /// Record a programme of this channel.
     Plan(Item, Program),
     CancelPlan(i64),
+    /// Record on the server: a programme, or what is on now.
+    ServerRecord(Item, Option<Program>),
+    /// Stop it, or delete it too.
+    ServerStop(String, bool),
     Search,
     Fullscreen,
     ClosePlayer,
@@ -249,6 +262,8 @@ enum Action {
     /// A setting that is on or off.
     Switch(&'static str, bool),
     FullNames(bool),
+    /// Size of everything on the screen, in percent.
+    Size(i64),
     Dutch(bool),
 }
 
@@ -266,6 +281,8 @@ enum Question {
     DeleteProfile(Profile),
     /// The title and the folder.
     DeleteRecording(String, PathBuf),
+    /// The title and the id.
+    DeleteServerRecording(String, String),
 }
 
 /// Results from background threads.
@@ -274,6 +291,8 @@ enum Message {
     GuideRefreshed,
     /// A planned recording started or ended.
     PlanChanged,
+    /// What is recorded on the server of this playlist, and what there is to tell after something was asked.
+    Server { playlist: i64, result: Result<Option<Vec<server::Recording>>>, told: Option<Result<()>> },
     UpdateChecked(Result<Option<Update>>),
     UpdateInstalled(Result<()>),
     Details { key: String, result: Result<Info> },
@@ -320,8 +339,17 @@ pub struct App {
     sound_devices: Vec<(String, String)>,
     recordings: Vec<Recording>,
     planned: Vec<Planned>,
+    /// Recordings on the server of the playlist; nothing when it can't record for this viewer.
+    on_server: Option<Vec<server::Recording>>,
+    server_asked: std::time::Instant,
     /// Setting: show episode names exactly as the provider sends them.
     full_names: bool,
+    /// Size of everything on the screen, in percent; smaller shows more.
+    size: i64,
+    /// The size as it is drawn now.
+    drawn_size: i64,
+    /// Setting: record on this device, also when the server can.
+    record_here: bool,
     new_profile: String,
     busy: Option<String>,
     question: Option<Question>,
@@ -379,7 +407,12 @@ impl App {
             sound_devices: vec![],
             recordings: vec![],
             planned: vec![],
+            on_server: None,
+            server_asked: std::time::Instant::now(),
             full_names: false,
+            size: 100,
+            drawn_size: 100,
+            record_here: false,
             new_profile: String::new(),
             busy: None,
             question: None,
@@ -393,6 +426,7 @@ impl App {
         update::clean_up();
         app.check_update();
         app.refresh_old_guide();
+        app.ask_server(None);
         let (sender, ctx) = (app.sender.clone(), app.ctx.clone());
         schedule::start(app.db_path.clone(), move || {
             let _ = sender.send(Message::PlanChanged);
@@ -407,15 +441,22 @@ impl App {
         self.profiles = self.db.profiles()?;
         let (playlist, profile) = (self.db.setting("playlist")?, self.db.setting("profile")?);
         self.full_names = self.db.setting("full_names")? != 0;
+        self.size = (100 + self.db.setting("size")?).clamp(SIZES[0], SIZES[SIZES.len() - 1]);
         text::set_dutch(self.db.setting("dutch")? != 0);
+        let before = self.playlist.take();
         self.playlist = self.playlists.iter().find(|p| p.id == playlist).or(self.playlists.first()).cloned();
+        self.record_here = self.db.setting("record_here")? != 0;
+        if before.is_some_and(|b| self.playlist.as_ref().is_none_or(|p| (b.id, &b.source, &b.username, &b.password) != (p.id, &p.source, &p.username, &p.password))) {
+            self.on_server = None;
+            self.ask_server(None);
+        }
         self.profile = self.profiles.iter().find(|p| p.id == profile).or(self.profiles.first()).map_or(0, |p| p.id);
         self.favorites = self.db.favorites(self.profile)?;
         self.watched = self.db.watched(self.profile)?;
         self.auto_update = self.db.setting("auto_update")? != 0;
         let [audio, subtitles] = player::LANGUAGES;
         self.player_settings = player::Settings {
-            upscaling: self.db.setting("no_upscaling")?,
+            upscaling: self.db.setting("upscaling")?,
             quality: player::QUALITY + self.db.setting("upscale_quality")?,
             denoise: self.db.setting("denoise")? != 0,
             volume: 100 - self.db.setting("quieter")?,
@@ -481,6 +522,31 @@ impl App {
         });
     }
 
+    /// Asks the server what it records, after doing this first.
+    fn ask_server(&mut self, first: Option<Box<dyn FnOnce(&Playlist) -> Result<()> + Send>>) {
+        self.server_asked = std::time::Instant::now();
+        let Some(playlist) = self.playlist.clone() else { return };
+        self.spawn(move || {
+            let told = first.map(|first| first(&playlist));
+            Message::Server { playlist: playlist.id, result: server::recordings(&playlist), told }
+        });
+    }
+
+    /// Recordings start and end there without the app.
+    fn follow_server(&mut self) {
+        let Some(found) = &self.on_server else { return };
+        let busy = found.iter().any(|r| matches!(r.state, server::State::Busy | server::State::Finishing));
+        let wait = std::time::Duration::from_secs(if self.tab == Tab::Recordings && self.player.is_none() { 8 } else if busy { 30 } else { 300 });
+        if self.server_asked.elapsed() >= wait {
+            self.ask_server(None);
+        }
+        self.ctx.request_repaint_after(wait);
+    }
+
+    fn records_on_server(&self) -> bool {
+        self.on_server.is_some() && !self.record_here
+    }
+
     fn check_update(&mut self) {
         self.update = UpdateState::Checking;
         self.spawn(|| Message::UpdateChecked(update::check()));
@@ -504,6 +570,17 @@ impl App {
                     self.check(result);
                 }
                 Message::PlanChanged => self.find_recordings(),
+                Message::Server { playlist, result, told } if self.playlist.as_ref().is_some_and(|p| p.id == playlist) => {
+                    match result {
+                        Ok(found) => self.on_server = found,
+                        // Out of reach for a moment: what we knew still holds.
+                        Err(error) => log::warn!("server: {error:#}"),
+                    }
+                    if let Some(Err(error)) = told {
+                        self.notice = Some((t!("Recording on the server", "Opnemen op de server").into(), error.to_string()));
+                    }
+                }
+                Message::Server { .. } => {}
                 Message::UpdateChecked(result) => {
                     self.update = match result {
                         Ok(Some(update)) => UpdateState::Available(update),
@@ -640,6 +717,11 @@ impl App {
                 self.check(result);
                 self.find_recordings();
             }
+            Action::ServerRecord(channel, program) => {
+                let program = program.map(|p| (p.title, p.start, p.end));
+                self.ask_server(Some(Box::new(move |p| server::record(p, &channel, program.as_ref().map(|(title, start, end)| (title.as_str(), *start, *end)), now()))));
+            }
+            Action::ServerStop(id, delete) => self.ask_server(Some(Box::new(move |p| server::stop(p, &id, delete)))),
             Action::Search => {
                 let kinds = [(t!("Channels", "Zenders"), Kind::Live, Filter::All), (t!("Movies", "Films"), Kind::Movie, Filter::All), (t!("Shows", "Series"), Kind::Series, Filter::All)];
                 let found = self.rows(&kinds, &self.search.text);
@@ -664,6 +746,7 @@ impl App {
                 self.home.hero = None;
             }
             Action::FullNames(on) => self.choose("full_names", on.into()),
+            Action::Size(percent) => self.choose("size", percent - 100),
             Action::Fullscreen => {
                 self.docked = false;
                 if let Some(player) = &mut self.player {
@@ -768,6 +851,8 @@ impl App {
             Outcome::DirectSound(on) => self.set_direct_sound(on),
             Outcome::Next => self.play_next(),
             Outcome::Ended => self.close_player(),
+            Outcome::ServerRecord(channel, program) => self.act(Action::ServerRecord(channel, program)),
+            Outcome::ServerStop(id) => self.act(Action::ServerStop(id, false)),
             // Everything goes on playing next to the list or in a corner, unless it was paused.
             Outcome::Close if is_wide(&self.ctx) && self.player.as_ref().is_some_and(|p| p.progress().is_some() && !p.is_paused()) => {
                 player::leave_fullscreen(&self.ctx);
@@ -869,6 +954,9 @@ impl App {
             self.spawn(move || Message::SoundDevices(Vlc::load(direct).map_or(vec![], Vlc::sound_devices)));
         }
         self.find_recordings();
+        if tab == Tab::Recordings {
+            self.ask_server(None);
+        }
         self.tab = tab;
         self.detail = None;
         self.add = None;
@@ -1888,7 +1976,15 @@ impl App {
         let (label, action) = match plan_for(&self.planned, channel, p) {
             Some(plan) if plan.state == PlanState::Busy => (t!("Stop recording", "Stop opname"), Action::CancelPlan(plan.id)),
             Some(plan) => (t!("Don't record", "Niet opnemen"), Action::CancelPlan(plan.id)),
-            None => (t!("Record", "Opnemen"), Action::Plan(channel.clone(), p.clone())),
+            None => match self.on_server.iter().flatten().find(|r| r.covers(channel, p.start, p.end)) {
+                // Somebody else's: it will be there to watch.
+                Some(r) if !r.mine => {
+                    return Some(ui.add_enabled_ui(false, |ui| soft_button(ui, t!("Will be recorded", "Wordt opgenomen"))).inner);
+                }
+                Some(r) => (if r.state == server::State::Busy { t!("Stop recording", "Stop opname") } else { t!("Don't record", "Niet opnemen") }, Action::ServerStop(r.id.clone(), false)),
+                None if self.records_on_server() && channel.remote_id.is_some() => (t!("Record", "Opnemen"), Action::ServerRecord(channel.clone(), Some(p.clone()))),
+                None => (t!("Record", "Opnemen"), Action::Plan(channel.clone(), p.clone())),
+            },
         };
         let response = soft_button(ui, label);
         if response.clicked() {
@@ -1922,6 +2018,7 @@ impl App {
 
     fn recordings_screen(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
         egui::ScrollArea::vertical().id_salt("recordings").auto_shrink(false).show(ui, |ui| {
+            self.server_recordings(ui, actions);
             if !self.planned.is_empty() {
                 ui.heading(t!("Planned", "Gepland"));
             }
@@ -1951,8 +2048,12 @@ impl App {
             if !self.planned.is_empty() {
                 ui.add_space(16.0);
             }
-            ui.heading(t!("Recordings", "Opnames"));
-            if self.recordings.is_empty() {
+            if self.on_server.is_none() {
+                ui.heading(t!("Recordings", "Opnames"));
+            } else if !self.recordings.is_empty() {
+                ui.heading(t!("On this device", "Op dit apparaat"));
+            }
+            if self.recordings.is_empty() && self.on_server.is_none() {
                 ui.label(RichText::new(t!("No recordings yet. Press the red button while you watch a channel, or choose Record for a programme in Guide or Search.", "Nog geen opnames. Druk op de rode knop terwijl je een zender kijkt, of kies Opnemen bij een programma in Gids of Zoeken.")).color(MUTED));
             }
             for recording in &self.recordings {
@@ -1978,9 +2079,74 @@ impl App {
                 }
             }
             ui.add_space(8.0);
-            ui.label(RichText::new(tf!("Saved in {}", "Bewaard in {}", platform::recordings_dir().display())).size(13.0).color(DIM));
+            if self.on_server.is_none() || !self.recordings.is_empty() {
+                ui.label(RichText::new(tf!("Saved in {}", "Bewaard in {}", platform::recordings_dir().display())).size(13.0).color(DIM));
+            }
             remote::follow_page(ui, under_bar(0.0));
         });
+    }
+
+    /// What the server recorded, and what it will.
+    fn server_recordings(&self, ui: &mut Ui, actions: &mut Vec<Action>) {
+        let Some(found) = &self.on_server else { return };
+        ui.heading(t!("On the server", "Op de server"));
+        let here = self.record_here;
+        let mut on = !here;
+        if ui.checkbox(&mut on, t!("Record on the server; PulseTv may be closed", "Op de server opnemen; PulseTv mag dan dicht")).changed() {
+            actions.push(Action::Switch("record_here", !on));
+        }
+        ui.add_space(4.0);
+        if found.is_empty() {
+            ui.label(RichText::new(t!("No recordings yet. Press the red button while you watch a channel, or choose Record for a programme in Guide or Search.", "Nog geen opnames. Druk op de rode knop terwijl je een zender kijkt, of kies Opnemen bij een programma in Gids of Zoeken.")).color(MUTED));
+        }
+        for r in found {
+            let (rect, response) = if r.film.is_some() { clickable(ui, vec2(ui.available_width(), 72.0), &r.title) } else { ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover()) };
+            panel(ui, rect, 12.0, if r.film.is_some() && response.hovered() { RAISED } else { SURFACE });
+            let mark = rect.left_center() + vec2(32.0, 0.0);
+            match r.state {
+                server::State::Busy => {
+                    ui.painter().circle_filled(mark, 8.0, ACCENT);
+                }
+                state => {
+                    let (glyph, color) = if state == server::State::Ready { (icons::PLAY, TEXT) } else { (icons::CALENDAR, MUTED) };
+                    ui.painter().text(mark, egui::Align2::CENTER_CENTER, glyph, glyph_font(18.0), color);
+                }
+            }
+            let text = Rect::from_min_max(pos2(rect.left() + 64.0, rect.top() + 12.0), pos2(rect.right() - 60.0, rect.bottom()));
+            line(ui, text, &r.title, 16.0, TEXT);
+            let (info, color) = match r.state {
+                server::State::Planned => (format!("{} - {}, {}", moment(r.start), time_of(r.end), r.channel), MUTED),
+                server::State::Busy => (tf!("Recording now, until {}. {}", "Wordt nu opgenomen, tot {}. {}", time_of(r.end), r.channel), TEXT),
+                server::State::Finishing => (t!("Almost ready to watch", "Bijna klaar om te kijken").into(), MUTED),
+                server::State::Ready => (format!("{}, {}, {} MB", moment(r.start), r.channel, r.size.div_ceil(1_000_000)), MUTED),
+                server::State::Failed => (tf!("Not recorded: {}", "Niet opgenomen: {}", r.error.as_deref().unwrap_or("?")), ERROR),
+            };
+            line(ui, text.translate(vec2(0.0, 23.0)), &info, 13.0, color);
+            if let Some(film) = &r.film {
+                focus_ring(ui, &response);
+                if let Some(watched) = self.watched.get(&film.key) {
+                    bar(ui, Rect::from_min_max(pos2(text.left(), rect.bottom() - 10.0), pos2(text.right(), rect.bottom() - 6.0)), watched.part());
+                }
+            }
+            let mut pressed = false;
+            if r.mine && r.state != server::State::Finishing {
+                let button = Rect::from_center_size(rect.right_center() - vec2(30.0, 0.0), Vec2::splat(44.0));
+                let mut button = ui.new_child(egui::UiBuilder::new().max_rect(button).id_salt(("server", &r.id)).layout(Layout::top_down(Align::Center)));
+                let (glyph, label, action) = match r.state {
+                    server::State::Busy => (icons::CLOSE, t!("Stop recording", "Opname stoppen"), Action::ServerStop(r.id.clone(), false)),
+                    server::State::Planned => (icons::CLOSE, t!("Remove from the list", "Van de lijst halen"), Action::ServerStop(r.id.clone(), false)),
+                    _ => (icons::TRASH, t!("Delete recording", "Opname verwijderen"), Action::Ask(Question::DeleteServerRecording(r.title.clone(), r.id.clone()))),
+                };
+                if icon_button(&mut button, glyph, label).clicked() {
+                    actions.push(action);
+                    pressed = true;
+                }
+            }
+            if let Some(film) = r.film.as_ref().filter(|_| !pressed && response.clicked()) {
+                actions.push(Action::Play { item: film.clone(), parent: None, from_start: false });
+            }
+        }
+        ui.add_space(16.0);
     }
 
     fn manage_screen(&mut self, ui: &mut Ui, actions: &mut Vec<Action>) {
@@ -2036,6 +2202,18 @@ impl App {
                 for (value, label) in [(false, "English"), (true, "Nederlands")] {
                     if choice(ui, &mut dutch, value, label) {
                         actions.push(Action::Dutch(value));
+                    }
+                }
+            });
+
+            ui.add_space(28.0);
+            ui.heading(t!("Size on the screen", "Grootte op het scherm"));
+            ui.label(RichText::new(t!("Smaller shows more at once, for example on a large television.", "Kleiner toont meer tegelijk, bijvoorbeeld op een grote tv.")).color(MUTED));
+            ui.horizontal_wrapped(|ui| {
+                let mut size = self.size;
+                for value in SIZES {
+                    if choice(ui, &mut size, value, &format!("{value}%")) {
+                        actions.push(Action::Size(value));
                     }
                 }
             });
@@ -2203,6 +2381,7 @@ impl App {
                     (t!("Delete playlist?", "Afspeellijst verwijderen?"), tf!("This removes {} with the favorites and watch progress of all profiles.", "{} verdwijnt, met de favorieten en kijkvoortgang van alle profielen.", p.name))
                 }
                 Question::DeleteRecording(name, _) => (t!("Delete recording?", "Opname verwijderen?"), tf!("{} will be deleted from this device.", "{} wordt van dit apparaat verwijderd.", name)),
+                Question::DeleteServerRecording(name, _) => (t!("Delete recording?", "Opname verwijderen?"), tf!("{} will be deleted from the server, for everyone.", "{} wordt van de server verwijderd, voor iedereen.", name)),
                 Question::DeleteProfile(p) => (t!("Delete profile?", "Profiel verwijderen?"), tf!("This removes the favorites and watch progress of {}.", "De favorieten en kijkvoortgang van {} verdwijnen.", p.name)),
             };
             let modal = egui::Modal::new(egui::Id::unique("question")).frame(dialog_frame()).show(ctx, |ui| {
@@ -2244,6 +2423,11 @@ impl App {
                 }
                 std::fs::remove_dir_all(dir)?;
             }
+            Some(Question::DeleteServerRecording(_, id)) => {
+                let id = id.clone();
+                self.ask_server(Some(Box::new(move |p| server::stop(p, &id, true))));
+                return Ok(());
+            }
             Some(Question::DeleteProfile(p)) => self.db.delete_profile(p.id)?,
             None => {}
         }
@@ -2262,6 +2446,14 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.handle_messages();
+        self.follow_server();
+        let server = self.records_on_server();
+        if let Some(player) = &mut self.player {
+            let id = player.item().remote_id.clone();
+            // Only your own: what somebody else records is not yours to stop.
+            let busy = self.on_server.iter().flatten().find(|r| r.state == server::State::Busy && r.mine && r.channel_id.is_some() && r.channel_id == id);
+            player.on_server = (server && id.is_some()).then(|| busy.map(|r| r.id.clone()));
+        }
         let ctx = ui.ctx().clone();
         self.refresh_on_now();
         if self.docked && !is_wide(&ctx) {
@@ -2269,8 +2461,15 @@ impl eframe::App for App {
         }
         platform::immersive(self.player.is_some() && !self.docked);
         // The same size on every television: 540 points high, as Android TV itself does it.
-        if platform::tv() && ctx.content_rect().height() > 620.0 {
-            ctx.set_pixels_per_point(ctx.content_rect().height() * ctx.pixels_per_point() / 540.0);
+        // The viewer may want it smaller: on a large television there is room for more.
+        if platform::tv() {
+            let (now, wanted) = (ctx.content_rect().height(), tv_height(self.size));
+            if (now - wanted).abs() > wanted * 0.02 {
+                ctx.set_pixels_per_point(now * ctx.pixels_per_point() / wanted);
+            }
+        } else if self.drawn_size != self.size {
+            self.drawn_size = self.size;
+            ctx.set_zoom_factor(self.size as f32 / 100.0);
         }
         if ctx.input(|i| i.key_pressed(Key::BrowserBack)) && remote::back(&ctx) {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::BrowserBack));
@@ -2875,7 +3074,14 @@ fn apply_style(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AddForm, Source, episode_title, new_playlist};
+    use super::{AddForm, SIZES, Source, episode_title, new_playlist, tv_height};
+
+    /// At 100% a television looks as it always did, and every smaller size shows more.
+    #[test]
+    fn a_smaller_size_shows_more_on_a_television() {
+        assert_eq!(tv_height(100), 540.0);
+        assert!(SIZES.windows(2).all(|s| tv_height(s[0]) > tv_height(s[1])));
+    }
 
     #[test]
     fn needs_an_address_but_no_login() {

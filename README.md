@@ -11,13 +11,15 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - Live-tv naast de zenderlijst, met het programma van nu en straks. Klik op het beeld voor groot beeld.
 - Live-tv **opnemen** met de rode knop, en terugkijken bij **Kijk terug**. Je kunt ondertussen door de app bladeren. De opname stopt als je van zender wisselt, de app sluit of hem op Android naar de achtergrond stuurt. Opnames staan in `Video's/PulseTv` (Windows), `Films/PulseTv` (Mac) of de app-map (Android).
 - Een programma dat later komt opzoeken bij **Zoeken** of **Gids** en vooraf laten **opnemen**, ook terwijl je iets anders kijkt. De app moet dan open staan (op de computer mag hij geminimaliseerd zijn). Kijk je ondertussen iets anders, dan gebruikt dat twee verbindingen bij je aanbieder.
+- Is je aanbieder een eigen **HSS-server** en mag je daar opnemen, dan neemt de server op: met de rode knop, vanuit **Gids** en vanuit **Zoeken**. De app mag dan dicht. Je kijkt de opname terug bij **Kijk terug**, onder **Op de server**. Daar zet je het ook uit, als je liever op dit apparaat opneemt.
 - Een speler met zwevende glazen knoppen: 10 seconden terug of vooruit, pauze, een tijdbalk en volledig scherm.
 - Geluidsspoor, ondertiteling, volume en het apparaat voor het geluid kiezen in de speler. De app onthoudt je keuze.
 - **Direct geluid** stuurt Dolby en DTS onbewerkt naar een receiver of soundbar.
 - De volgende aflevering start vanzelf. Bij de aftiteling staat er een knop om meteen door te gaan.
 - **Intro overslaan**: de app vergelijkt beelden van afleveringen die je bekijkt. Na twee afleveringen van een seizoen, elk vanaf het begin, kent hij het intro; vanaf de derde staat de knop er. Bestanden met hoofdstukken hebben hem meteen.
 - Sluit je het grote beeld, dan speelt het verder in een hoek van het scherm. Was het gepauzeerd, dan stopt het.
-- Opschalen: beeld met een lage resolutie wordt scherper vergroot met wat je videokaart zelf biedt: NVIDIA RTX Video of Intel Video Super Resolution (Windows), Apple MetalFX (macOS 13 of nieuwer). Op alle andere apparaten met AMD FSR 1; nieuwere FSR-versies hebben gegevens nodig die alleen games hebben.
+- Grootte op het scherm: van 60 tot 130%, bij Instellingen; kleiner toont op een grote tv meer tegelijk.
+- Opschalen (staat standaard uit, aan te zetten bij Beeld in de speler): beeld met een lage resolutie wordt scherper vergroot met wat je videokaart zelf biedt: NVIDIA RTX Video of Intel Video Super Resolution (Windows), Apple MetalFX (macOS 13 of nieuwer). Op alle andere apparaten met AMD FSR 1; nieuwere FSR-versies hebben gegevens nodig die alleen games hebben.
 - **Kwaliteit van opschalen**: een schuif van zacht naar scherp, met meer detail en diepte.
 - Ruis verminderen, op elk apparaat.
 - Korte of volledige namen van afleveringen, te kiezen bij **Beheer**.

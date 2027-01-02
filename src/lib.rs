@@ -13,6 +13,7 @@ pub mod recording;
 mod remote;
 mod swipe;
 mod schedule;
+pub mod server;
 pub mod update;
 mod enhance;
 mod upscale;

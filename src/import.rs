@@ -25,6 +25,18 @@ pub fn fetch(url: &str) -> Result<Box<dyn BufRead>> {
     unpack(BufReader::new(response.into_body().into_reader()))
 }
 
+/// Sends a form. An error comes with what the server says about it, when that is readable.
+pub fn send<'a>(url: &str, form: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Box<dyn BufRead>> {
+    let agent = HTTP.get_or_init(|| config().into());
+    let response = agent.post(url).config().http_status_as_error(false).build().send_form(form).map_err(describe)?;
+    let status = response.status();
+    let is_json = response.headers().get("content-type").is_some_and(|t| t.as_bytes().starts_with(b"application/json"));
+    if !status.is_success() && !is_json {
+        return Err(describe(ureq::Error::StatusCode(status.as_u16())));
+    }
+    unpack(BufReader::new(response.into_body().into_reader()))
+}
+
 pub fn unpack(mut reader: impl BufRead + 'static) -> Result<Box<dyn BufRead>> {
     let gzip = reader.fill_buf()?.starts_with(&[0x1f, 0x8b]);
     Ok(if gzip { Box::new(BufReader::new(MultiGzDecoder::new(reader))) } else { Box::new(reader) })
