@@ -335,6 +335,7 @@ pub struct App {
     player: Option<PlayerScreen>,
     /// The player sits next to the channel list, or in a corner of any other screen, instead of filling the window.
     docked: bool,
+    detail_scrolled: Cell<bool>,
     /// The remote goes to the close button of the small picture once.
     to_corner: bool,
     /// The episodes of the series that is playing.
@@ -406,6 +407,7 @@ impl App {
             add: None,
             player: None,
             docked: false,
+            detail_scrolled: Cell::new(false),
             to_corner: false,
             episodes: vec![],
             watched: HashMap::new(),
@@ -1798,6 +1800,7 @@ impl App {
             remote::follow_page(ui, under_bar(80.0));
         });
         swipe::to_page(ui, &scrolled);
+        self.detail_scrolled.set(scrolled.state.clamped_offset().y > 24.0);
         if wide {
             let alpha = (scrolled.state.clamped_offset().y * 0.8).min(190.0) as u8;
             ui.painter().set(shade, egui::epaint::RectShape::filled(area, 0.0, Color32::from_black_alpha(alpha)));
@@ -2581,8 +2584,12 @@ impl eframe::App for App {
             });
             let bar = area.with_max_y(area.top() + bar_height);
             if full {
-                let (dark, clear) = (Color32::from_black_alpha(if wide { 110 } else { 200 }), Color32::TRANSPARENT);
-                fade(ui.painter(), bar.with_max_y(bar.bottom() + 16.0), [dark, dark, clear, clear]);
+                // What scrolls behind the clock and the back button must not be read through them.
+                let scrolled = if self.detail.is_some() { self.detail_scrolled.get() } else { self.home.scrolled };
+                let (dark, clear) = (Color32::from_black_alpha(if scrolled { 250 } else if wide { 110 } else { 200 }), Color32::TRANSPARENT);
+let solid = if scrolled { bar.bottom() - 10.0 } else { bar.top() };
+                ui.painter().rect_filled(bar.with_max_y(solid), 0.0, dark);
+                fade(ui.painter(), bar.with_min_y(solid).with_max_y(bar.bottom() + 16.0), [dark, dark, clear, clear]);
             }
             window::drag_area(ui, bar);
             let row = bar.with_min_y(bar.bottom() - row_height).shrink2(vec2(margin, 0.0));
