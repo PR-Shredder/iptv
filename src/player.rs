@@ -690,8 +690,8 @@ impl PlayerScreen {
             if self.has_played && !self.is_live() { tf!("buffer ±{} s", "buffer ±{} s", self.loaded.ahead() / 1000) } else { String::new() },
             tf!("errors {}", "fouten {}", s.broken + s.lost_sound),
             platform::refresh_rate().map_or(String::new(), |hz| tf!("screen {} Hz", "scherm {} Hz", hz.round())),
-            // Who takes the pictures out of the stream.
-            if !cfg!(target_os = "android") { String::new() } else if HARDWARE.load(Ordering::Relaxed) { t!("video chip", "videochip").into() } else { "processor".into() },
+            // The setting: VLC does not tell when the chip refused and the processor took over.
+            if !cfg!(target_os = "android") { String::new() } else if HARDWARE.load(Ordering::Relaxed) { t!("video chip on", "videochip aan").into() } else { t!("video chip off", "videochip uit").into() },
             format!("{:.1} ms {}", s.upload, if player.is_planar() { "YUV" } else { "RGBA" }),
         ];
         let bad = state_plays(player) && came > 5.0 && shown < came * 0.93;

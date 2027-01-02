@@ -25,7 +25,7 @@ Alle tests zijn groen. De schermen zijn bekeken in de tv-stand op Linux, met een
 
 ## Niet getest, dus controleren na het bouwen
 
-- Xsarius: een zender van 50 beelden per seconde en NL | OPENHAARD (60). Met Info over de stream aan staat er "videochip", en gemist loopt na de start niet verder op.
+- Xsarius: een zender van 50 beelden per seconde en NL | OPENHAARD (60). Met Info over de stream aan staat er "videochip aan", en gemist loopt na de start niet verder op.
 - Xsarius en telefoon: klopt de kleur van het beeld met de videochip? Zo niet, zet "Videochip gebruiken" uit en laat het weten.
-- Android: het bijwerken zelf kan pas met de versie hierna worden geprobeerd. Android vraagt elke keer om bevestiging, en de eerste keer ook of PulseTv apps mag installeren. Zonder Java-code kan dat niet stiller.
-- De vraag om bij te werken is nog niet op een scherm gezien.
+- "videochip aan" in de infobalk is de instelling. Weigert de chip, dan neemt de processor het over zonder dat de balk het zegt; aan "getoond" en "gemist" is dat te zien.
+- Android: het bijwerken is op een emulator gelukt tot en met de installer van Android, met een eigen testserver. Op een echt toestel kan het pas met de versie hierna. Android vraagt elke keer om bevestiging, en de eerste keer ook of PulseTv apps mag installeren.
