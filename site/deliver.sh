@@ -6,6 +6,7 @@
 # voor deze site. Zoek daar iets op als de app groeit.
 # Nodig: Node 22, musl-tools, een geaccepteerde sleutel in ~/.daylit/pulsetv.key en de toegangscode voor de
 # webversie in target/uitvoer/webcode.txt (die gaat alleen als sha256 mee). Uitleg: https://ota.ondaylit.nl/api/help
+# Dezelfde versie nog eens leveren: PACKAGE=0.9.7.1, want Daylit wil een hoger nummer dan op Test staat.
 set -euo pipefail
 version=$1 files=$2 here=$(cd "$(dirname "$0")" && pwd)
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || { echo "Geen versie: $version"; exit 1; }
@@ -17,7 +18,7 @@ push=${DAYLIT_PUSH:-$work/daylit-push.mjs}
 
 mkdir -p "$work/package/site/download/$version"
 cd "$work/package"
-printf 'name=pulsetv\nversion=%s\nsite=pulsetv\n' "$version" > DEPLOY
+printf 'name=pulsetv\nversion=%s\nsite=pulsetv\n' "${PACKAGE:-$version}" > DEPLOY
 cp "$here/deploy.sh" .
 cp "$files/$t"{PulseTv-setup.exe,PulseTv-macos.zip,PulseTv-android.apk,mijn-iptv.exe} "site/download/$version/"
 cp "$here"/{OpenSans-Regular.ttf,OpenSans-Semibold.ttf,icon.png} "$here"/slide-*.jpg site/
