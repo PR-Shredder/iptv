@@ -208,6 +208,8 @@ struct Detail {
     info: Info,
     resume: i64,
     season: usize,
+    /// Which part of a long season is shown, see `PART`.
+    part: usize,
     /// Show the episode to continue with, also when its season has many.
     jump: Cell<bool>,
     busy: bool,
@@ -793,7 +795,7 @@ impl App {
             let item = item.clone();
             self.spawn(move || Message::Details { result: xtream::info(&playlist, &item), key: item.key });
         }
-        Detail { item, info: Info::default(), resume, season: 0, jump: Cell::new(false), busy, error: None }
+        Detail { item, info: Info::default(), resume, season: 0, part: 0, jump: Cell::new(false), busy, error: None }
     }
 
     fn rows(&self, wanted: &[(&'static str, Kind, Filter)], search: &str) -> Result<Vec<Row>> {
@@ -818,8 +820,10 @@ impl App {
         let Some(detail) = &self.detail else { return };
         let Some(group) = self.next_up(&detail.info).map(|e| &e.group) else { return };
         let season = seasons(&detail.info).iter().position(|s| s == group).unwrap_or(0);
+        let next = self.next_up(&detail.info).map(|e| &e.key);
+        let part = detail.info.episodes.iter().filter(|e| e.group == *group).position(|e| Some(&e.key) == next).unwrap_or(0) / PART;
         if let Some(detail) = &mut self.detail {
-            detail.season = season;
+            (detail.season, detail.part) = (season, part);
             detail.jump.set(true);
         }
     }
@@ -1665,10 +1669,11 @@ impl App {
         }
     }
 
-    fn detail_screen(&self, ui: &mut Ui, detail: &Detail, bottom: f32, actions: &mut Vec<Action>) -> Option<usize> {
+    /// Gives the season and the part of it that the viewer chose.
+    fn detail_screen(&self, ui: &mut Ui, detail: &Detail, bottom: f32, actions: &mut Vec<Action>) -> Option<(usize, usize)> {
         let (item, area) = (&detail.item, ui.max_rect());
         let (wide, margin) = (area.width() > 700.0, side_margin(area.width()));
-        let mut season = None;
+        let mut chosen = None;
         let next = self.next_up(&detail.info);
         // On a large screen the picture stays put behind the whole page and darkens while you scroll.
         if wide {
@@ -1736,54 +1741,58 @@ impl App {
             if seasons.is_empty() {
                 return;
             }
-            // The mouse wheel moves these two rows sideways; at their end it scrolls the page again.
+            // The mouse wheel moves the seasons sideways; at their end it scrolls the page again.
             ui.style_mut().always_scroll_the_only_direction = true;
-            let mut move_by = 0.0;
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
-                if wide && !remote::active() {
-                    ui.add_space(margin - 12.0);
-                    move_by = arrows(ui, t!("episodes", "afleveringen"));
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().interact_size.y = 44.0;
-                    egui::ScrollArea::horizontal().id_salt("seasons").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_space(margin);
-                            for (i, name) in seasons.iter().enumerate() {
-                                let mut current = detail.season;
-                                if choice(ui, &mut current, i, name) {
-                                    season = Some(i);
-                                }
-                            }
-                        });
-                        remote::follow(ui, remote::CARD);
-                    });
-                });
-            });
-            ui.add_space(8.0);
-            let name = seasons[detail.season.min(seasons.len() - 1)];
-            let mut row = egui::ScrollArea::horizontal().id_salt(("episodes", name)).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-            if detail.jump.take()
-                && let Some(place) = detail.info.episodes.iter().filter(|e| e.group == name).position(|e| next.is_some_and(|n| n.key == e.key))
-            {
-                row = row.horizontal_scroll_offset(place as f32 * 262.0);
+            ui.spacing_mut().interact_size.y = 44.0;
+            let season = detail.season.min(seasons.len() - 1);
+            let mut row = egui::ScrollArea::horizontal().id_salt("seasons").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if detail.jump.take() {
+                // About as wide as "Season 12".
+                row = row.horizontal_scroll_offset((season as f32 * 112.0 - area.width() * 0.3).max(0.0));
             }
             row.show(ui, |ui| {
-                if move_by != 0.0 {
-                    ui.scroll_with_delta(vec2(move_by, 0.0));
-                }
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    ui.add_space(margin - 6.0);
-                    for episode in detail.info.episodes.iter().filter(|e| e.group == name) {
-                        let title = if self.full_names { episode.name.clone() } else { episode_title(&episode.name, &item.name) };
-                        if episode_card(ui, episode, &title, self.watched.get(&episode.key)).clicked() {
-                            actions.push(Action::Play { item: episode.clone(), parent: Some(item.clone()), from_start: false });
+                ui.horizontal(|ui| {
+                    ui.add_space(margin);
+                    for (i, name) in seasons.iter().enumerate() {
+                        let mut current = detail.season;
+                        if choice(ui, &mut current, i, name) {
+                            chosen = Some((i, 0));
                         }
                     }
-                    ui.add_space(margin);
                 });
                 remote::follow(ui, remote::CARD);
+            });
+            ui.style_mut().always_scroll_the_only_direction = false;
+            let episodes: Vec<&Item> = detail.info.episodes.iter().filter(|e| e.group == seasons[season]).collect();
+            let parts = parts(episodes.len());
+            let shown = parts[detail.part.min(parts.len() - 1)].clone();
+            egui::Frame::new().inner_margin(inner).show(ui, |ui| {
+                if parts.len() > 1 {
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, part) in parts.iter().enumerate() {
+                            let mut current = detail.part;
+                            if choice(ui, &mut current, i, &format!("{} - {}", part.start + 1, part.end)) {
+                                chosen = Some((season, i));
+                            }
+                        }
+                    });
+                }
+                ui.add_space(8.0);
+                // In rows and columns: a season can have hundreds.
+                let width = ui.available_width();
+                let columns = episode_columns(width);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                for row in episodes[shown].chunks(columns) {
+                    ui.horizontal_top(|ui| {
+                        for episode in row {
+                            let title = if self.full_names { episode.name.clone() } else { episode_title(&episode.name, &item.name) };
+                            if episode_card(ui, width / columns as f32, episode, &title, self.watched.get(&episode.key)).clicked() {
+                                actions.push(Action::Play { item: (*episode).clone(), parent: Some(item.clone()), from_start: false });
+                            }
+                        }
+                    });
+                }
             });
             ui.add_space(bottom + 30.0);
             remote::follow_page(ui, under_bar(80.0));
@@ -1793,7 +1802,7 @@ impl App {
             let alpha = (scrolled.state.clamped_offset().y * 0.8).min(190.0) as u8;
             ui.painter().set(shade, egui::epaint::RectShape::filled(area, 0.0, Color32::from_black_alpha(alpha)));
         }
-        season
+        chosen
     }
 
     /// "Season 2, 5. Title".
@@ -2554,8 +2563,8 @@ impl eframe::App for App {
                 if self.add.is_some() {
                     self.add_screen(ui, &mut actions);
                 } else if let Some(mut detail) = self.detail.take() {
-                    if let Some(season) = self.detail_screen(ui, &detail, taken.bottom, &mut actions) {
-                        detail.season = season;
+                    if let Some(chosen) = self.detail_screen(ui, &detail, taken.bottom, &mut actions) {
+                        (detail.season, detail.part) = chosen;
                     }
                     self.detail = Some(detail);
                 } else {
@@ -2803,9 +2812,25 @@ fn episode_title(name: &str, series: &str) -> String {
     }
 }
 
-fn episode_card(ui: &mut Ui, episode: &Item, title: &str, watched: Option<&Watched>) -> egui::Response {
-    let (rect, response) = clickable(ui, vec2(262.0, 236.0), &episode.name);
-    let image = Rect::from_min_size(rect.min + Vec2::splat(6.0), vec2(250.0, 141.0));
+/// A longer season is shown in parts of this many, which fills whole rows of two, three, four and six.
+const PART: usize = 24;
+
+/// A rest of a few episodes stays with the part before it.
+fn parts(episodes: usize) -> Vec<std::ops::Range<usize>> {
+    let count = (episodes.saturating_sub(6) / PART + usize::from(episodes.saturating_sub(6) % PART > 0)).max(1);
+    (0..count).map(|i| i * PART..if i + 1 == count { episodes } else { (i + 1) * PART }).collect()
+}
+
+fn episode_columns(width: f32) -> usize {
+    (width / if width < 560.0 { 165.0 } else { 185.0 }).floor().max(1.0) as usize
+}
+
+fn episode_card(ui: &mut Ui, width: f32, episode: &Item, title: &str, watched: Option<&Watched>) -> egui::Response {
+    let picture_height = (width - 12.0) * 9.0 / 16.0;
+    // Without a description there is nothing below the name.
+    let text_height = if episode.description.as_deref().unwrap_or_default().trim().is_empty() { 42.0 } else { 84.0 };
+    let (rect, response) = clickable(ui, vec2(width, picture_height + text_height), &episode.name);
+    let image = Rect::from_min_size(rect.min + Vec2::splat(6.0), vec2(width - 12.0, picture_height));
     ui.painter().rect_filled(image, 12.0, SURFACE);
     picture(ui, image, episode.logo.as_deref(), Some(12.0));
     if let Some(watched) = watched {
