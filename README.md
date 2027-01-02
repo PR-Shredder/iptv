@@ -50,7 +50,7 @@ De gids ververst zichzelf bij het starten als hij ouder is dan 12 uur. De zender
 
 ## Bijwerken
 
-Bij het starten vraagt de app aan `pulsetv.ondaylit.nl` of er een nieuwere versie is. Zo ja, dan verschijnt er een balk met **Bijwerken**. Op Windows kun je bij **Beheer** updates ook automatisch laten installeren. Bij **Beheer** zie je welke versie je hebt en kun je zelf zoeken.
+Bij het starten vraagt de app aan `pulsetv.ondaylit.nl` of er een nieuwere versie is. Zo ja, dan verschijnt er een balk met **Bijwerken**. Op Windows kun je bij **Beheer** updates ook automatisch laten installeren. Op Android haalt de app een nieuwe versie zelf op en vraagt hij om te installeren; uitstellen kan, en uitzetten ook. Bij **Beheer** zie je welke versie je hebt en kun je zelf zoeken.
 
 - **Windows:** de app downloadt de nieuwe versie, vervangt zichzelf en start opnieuw. De map moet beschrijfbaar zijn, dus zet hem niet in `Program Files`.
 - **macOS:** je browser downloadt de nieuwe versie. Pak hem uit en vervang de app in Programma's.

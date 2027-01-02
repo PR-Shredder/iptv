@@ -567,7 +567,9 @@ impl App {
         }
         let Some(mut playlist) = self.playlist.clone().filter(|p| p.refreshed < now() - age && !import::is_file(&p.source)) else { return };
         self.list_tried = Some(Instant::now());
-        if let (true, Some(player)) = (failed, &mut self.player) {
+        if let (true, Some(player)) = (failed, &mut self.player)
+            && player.item().kind == Kind::Movie
+        {
             player.explain(t!("This film can't be played. Your list is being refreshed, then the app tries again.", "Deze film start niet. Je lijst wordt bijgewerkt, daarna probeert de app het opnieuw."));
         }
         let path = self.db_path.clone();
@@ -581,6 +583,15 @@ impl App {
         let found = self.db.find(&Query { playlist, profile: self.profile, kind: old.kind, search: &old.name, group: None, language: None, filter: Filter::All, order: Order::default() }, 0, 50);
         if let Some(new) = self.check(found).into_iter().find(|i| i.name == old.name && i.url != old.url) {
             self.play(new, None, false);
+        } else {
+            self.give_up_on_film();
+        }
+    }
+
+    /// Otherwise it keeps saying that it will try again.
+    fn give_up_on_film(&mut self) {
+        if let Some(player) = self.player.as_mut().filter(|p| p.never_started() && p.item().kind == Kind::Movie) {
+            player.explain(t!("This film can't be played. Your provider may not have it any more.", "Deze film start niet. Misschien heeft je aanbieder hem niet meer."));
         }
     }
 
@@ -668,7 +679,12 @@ impl App {
     /// Asks to install what is ready, and goes ahead when nobody answers.
     fn ask_update(&mut self, ctx: &egui::Context) {
         // A box stays on for weeks; looking once at the start is not enough there.
-        if cfg!(target_os = "android") && self.auto_update && self.player.is_none() && self.update_checked.elapsed().as_secs() > 6 * 3600 && matches!(self.update, UpdateState::Current | UpdateState::Failed(_)) {
+        let waits = match self.update {
+            UpdateState::Current | UpdateState::Failed(_) => true,
+            UpdateState::Available(_) => !self.update_by_browser && now() >= self.update_later,
+            _ => false,
+        };
+        if cfg!(target_os = "android") && self.auto_update && self.player.is_none() && self.update_checked.elapsed().as_secs() > 6 * 3600 && waits {
             self.check_update();
         }
         let UpdateState::Ready(update, _) = &self.update else { return };
@@ -723,7 +739,10 @@ impl App {
                     self.try_film_again();
                 }
                 // Offline for a moment: the stored list stays, and the next try comes by itself.
-                Message::ListRefreshed(Err(error)) => log::warn!("list: {error:#}"),
+                Message::ListRefreshed(Err(error)) => {
+                    log::warn!("list: {error:#}");
+                    self.give_up_on_film();
+                }
                 Message::PlanChanged => self.find_recordings(),
                 Message::Server { playlist, result, told } if self.playlist.as_ref().is_some_and(|p| p.id == playlist) => {
                     match result {
@@ -745,7 +764,7 @@ impl App {
                     // Only right after the start, so nothing that plays is interrupted.
                     if let UpdateState::Available(update) = &self.update
                         && self.auto_update
-                        && (SELF_UPDATING || cfg!(target_os = "android"))
+                        && (SELF_UPDATING || cfg!(target_os = "android") && now() >= self.update_later)
                         && self.player.is_none()
                         && !self.planned.iter().any(|p| p.state == PlanState::Busy)
                     {
@@ -2801,7 +2820,7 @@ impl eframe::App for App {
                 // What scrolls behind the clock and the back button must not be read through them.
                 let scrolled = if self.detail.is_some() { self.detail_scrolled.get() } else { self.home.scrolled };
                 let (dark, clear) = (Color32::from_black_alpha(if scrolled { 250 } else if wide { 110 } else { 200 }), Color32::TRANSPARENT);
-let solid = if scrolled { bar.bottom() - 10.0 } else { bar.top() };
+                let solid = if scrolled { bar.bottom() - 10.0 } else { bar.top() };
                 ui.painter().rect_filled(bar.with_max_y(solid), 0.0, dark);
                 fade(ui.painter(), bar.with_min_y(solid).with_max_y(bar.bottom() + 16.0), [dark, dark, clear, clear]);
             }

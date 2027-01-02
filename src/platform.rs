@@ -161,6 +161,25 @@ mod android {
     /// Has Android's own download service fetch the new version, and gives the address where its installer can read it.
     /// That needs no code of our own in Java, which this app does not have.
     pub fn fetch_update(url: &str) -> anyhow::Result<String> {
+        // An earlier version that was fetched takes 50 MB and has no use any more. Android shows an app only its own downloads.
+        let _ = java(|env, activity| {
+            let manager = downloads(env, activity)?;
+            let query = env.new_object("android/app/DownloadManager$Query", "()V", &[])?;
+            let rows = env.call_method(&manager, "query", "(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;", &[(&query).into()])?.l()?;
+            let name = env.new_string("_id")?;
+            let column = env.call_method(&rows, "getColumnIndex", "(Ljava/lang/String;)I", &[(&name).into()])?.i()?;
+            let mut old = vec![];
+            while env.call_method(&rows, "moveToNext", "()Z", &[])?.z()? {
+                old.push(env.call_method(&rows, "getLong", "(I)J", &[column.into()])?.j()?);
+            }
+            env.call_method(&rows, "close", "()V", &[])?;
+            if !old.is_empty() {
+                let ids = env.new_long_array(old.len() as i32)?;
+                env.set_long_array_region(&ids, 0, &old)?;
+                env.call_method(&manager, "remove", "([J)I", &[(&ids).into()])?;
+            }
+            Ok(())
+        });
         let id = java(|env, activity| {
             let manager = downloads(env, activity)?;
             let uri = uri(env, url)?;
