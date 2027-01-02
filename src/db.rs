@@ -106,6 +106,16 @@ pub enum Filter {
     Recent,
 }
 
+/// The order of favorites.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Order {
+    /// What is watched most and most recently comes first; it learns that by itself.
+    #[default]
+    Liked,
+    Latest,
+    Name,
+}
+
 /// How far something was watched, in milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Watched {
@@ -138,9 +148,13 @@ pub struct Query<'a> {
     /// A code from the language module.
     pub language: Option<&'a str>,
     pub filter: Filter,
+    pub order: Order,
 }
 
 pub struct Db(Connection);
+
+/// In seconds.
+const HALF_LIFE: f64 = 14.0 * 86_400.0;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS profile (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
@@ -157,6 +171,7 @@ CREATE INDEX IF NOT EXISTS program_time ON program (playlist, tvg_id, start);
 CREATE TABLE IF NOT EXISTS favorite (profile INTEGER NOT NULL, key TEXT NOT NULL, PRIMARY KEY (profile, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS progress (profile INTEGER NOT NULL, key TEXT NOT NULL, position INTEGER NOT NULL, duration INTEGER NOT NULL,
   watched INTEGER NOT NULL, PRIMARY KEY (profile, key)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS liking (profile INTEGER NOT NULL, key TEXT NOT NULL, score REAL NOT NULL, PRIMARY KEY (profile, key)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS setting (name TEXT PRIMARY KEY, value INTEGER NOT NULL) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS look (key TEXT NOT NULL, episode TEXT NOT NULL, looks BLOB NOT NULL, PRIMARY KEY (key, episode));
 CREATE TABLE IF NOT EXISTS planned (id INTEGER PRIMARY KEY AUTOINCREMENT, playlist INTEGER NOT NULL, key TEXT NOT NULL, channel TEXT NOT NULL,
@@ -266,6 +281,7 @@ impl Db {
         let tx = self.0.transaction()?;
         tx.execute("DELETE FROM favorite WHERE profile=?", [id])?;
         tx.execute("DELETE FROM progress WHERE profile=?", [id])?;
+        tx.execute("DELETE FROM liking WHERE profile=?", [id])?;
         tx.execute("DELETE FROM profile WHERE id=?", [id])?;
         Ok(tx.commit()?)
     }
@@ -321,7 +337,7 @@ impl Db {
         // Ids are never reused (AUTOINCREMENT), and every key starts with one.
         let prefix = format!("{id}|");
         let tx = self.0.transaction()?;
-        for table in ["favorite", "progress", "look"] {
+        for table in ["favorite", "progress", "liking", "look"] {
             tx.execute(&format!("DELETE FROM {table} WHERE substr(key, 1, ?)=?"), params![prefix.len() as i64, prefix])?;
         }
         for table in ["program", "item", "planned"] {
@@ -338,6 +354,9 @@ impl Db {
             let table = if q.filter == Filter::Favorites { "favorite" } else { "progress" };
             sql += &format!("JOIN {table} x ON x.key=i.key AND x.profile=? ");
             args.push(q.profile.into());
+            if q.filter == Filter::Favorites {
+                sql += "LEFT JOIN liking l ON l.key=i.key AND l.profile=x.profile LEFT JOIN progress p ON p.key=i.key AND p.profile=x.profile ";
+            }
         }
         sql += "WHERE i.playlist=? AND i.kind=? ";
         args.extend([q.playlist.into(), (q.kind as i64).into()]);
@@ -357,6 +376,11 @@ impl Db {
         // Without a search the provider's own order is kept.
         sql += match (q.filter, search.is_empty()) {
             (Filter::Recent, _) => "ORDER BY x.watched DESC, i.id ",
+            (Filter::Favorites, _) => match q.order {
+                Order::Liked => "ORDER BY l.score IS NULL, l.score DESC, p.watched IS NULL, p.watched DESC, i.search_name, i.id ",
+                Order::Latest => "ORDER BY p.watched IS NULL, p.watched DESC, i.search_name, i.id ",
+                Order::Name => "ORDER BY i.search_name, i.id ",
+            },
             (_, false) => "ORDER BY i.search_name, i.id ",
             _ => "ORDER BY i.id ",
         };
@@ -372,6 +396,25 @@ impl Db {
             params![playlist, kind as i64, language],
             |r| r.get(0),
         )
+    }
+
+    /// The groups that the favorites come from.
+    pub fn favorite_groups(&self, playlist: i64, profile: i64, kind: Kind) -> Result<Vec<String>> {
+        self.list(
+            "SELECT DISTINCT i.grp FROM item i JOIN favorite x ON x.key=i.key AND x.profile=? WHERE i.playlist=? AND i.kind=? AND i.grp<>'' ORDER BY i.grp",
+            params![profile, playlist, kind as i64],
+            |r| r.get(0),
+        )
+    }
+
+    /// Something was watched for this many minutes, at this time in seconds. Every two weeks it counts for half as much.
+    pub fn watched_for(&self, profile: i64, key: &str, minutes: f64, at: i64) -> Result<()> {
+        // Kept as the logarithm of the sum, seen from a fixed moment: then the order stays right while time passes.
+        let moment = at as f64 / HALF_LIFE;
+        let old: Option<f64> = self.0.query_row("SELECT score FROM liking WHERE profile=? AND key=?", params![profile, key], |r| r.get(0)).optional()?;
+        let score = moment + ((minutes / 30.0).clamp(0.1, 4.0) + old.map_or(0.0, |old| (old - moment).exp2())).log2();
+        self.0.execute("INSERT OR REPLACE INTO liking VALUES (?,?,?)", params![profile, key, score])?;
+        Ok(())
     }
 
     /// The codes of the languages in this list, the most common first.

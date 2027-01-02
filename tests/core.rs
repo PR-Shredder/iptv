@@ -1,5 +1,5 @@
 use flate2::{Compression, write::GzEncoder};
-use mijn_iptv::db::{Db, Filter, Item, Kind, Playlist, Query, now};
+use mijn_iptv::db::{Db, Filter, Item, Kind, Order, Playlist, Query, now};
 use mijn_iptv::{import, m3u, xtream};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -62,7 +62,7 @@ fn import_m3u(db: &mut Db) -> (Playlist, String, Pages) {
 }
 
 fn live(playlist: &Playlist) -> Query<'static> {
-    Query { playlist: playlist.id, profile: 1, kind: Kind::Live, search: "", group: None, language: None, filter: Filter::All }
+    Query { playlist: playlist.id, profile: 1, kind: Kind::Live, search: "", group: None, language: None, filter: Filter::All, order: Order::Liked }
 }
 
 fn names(items: &[Item]) -> Vec<&str> {
@@ -123,6 +123,35 @@ fn failed_refresh_keeps_channels() {
     let error = import::import_playlist(&mut db, &mut playlist).unwrap_err();
     assert_eq!(error.to_string(), "The server returned an error (404).");
     assert_eq!(db.find(&live(&playlist), 0, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn favorites_learn_what_is_watched() {
+    let mut db = open("liking");
+    let (mut playlist, _, pages) = import_m3u(&mut db);
+    let list = "#EXTM3U\n#EXTINF:-1 group-title=\"A\",Anna\nhttp://x/1\n#EXTINF:-1 group-title=\"B\",Bert\nhttp://x/2\n#EXTINF:-1 group-title=\"A\",Carla\nhttp://x/3\n#EXTINF:-1 group-title=\"C\",Dirk\nhttp://x/4\n";
+    pages.lock().unwrap().insert("/lijst.m3u".into(), list.as_bytes().to_vec());
+    import::import_playlist(&mut db, &mut playlist).unwrap();
+    let items = db.find(&live(&playlist), 0, 10).unwrap();
+    let key = |name: &str| items.iter().find(|i| i.name == name).unwrap().key.clone();
+    for name in ["Anna", "Bert", "Carla"] {
+        db.set_favorite(1, &key(name), true).unwrap();
+    }
+    let order = |db: &Db, order| names(&db.find(&Query { filter: Filter::Favorites, order, ..live(&playlist) }, 0, 10).unwrap()).into_iter().map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(order(&db, Order::Liked), ["Anna", "Bert", "Carla"], "nothing known yet");
+    let (day, now) = (86_400, 1_800_000_000);
+    // Carla a lot, a month ago; Bert once, today; what is no favorite does not show up.
+    (0..6).for_each(|i| db.watched_for(1, &key("Carla"), 60.0, now - (30 + i) * day).unwrap());
+    db.watched_for(1, &key("Bert"), 30.0, now).unwrap();
+    db.watched_for(1, &key("Dirk"), 120.0, now).unwrap();
+    assert_eq!(order(&db, Order::Liked), ["Carla", "Bert", "Anna"]);
+    // Two more evenings with Bert, and he is first.
+    (0..2).for_each(|_| db.watched_for(1, &key("Bert"), 60.0, now).unwrap());
+    assert_eq!(order(&db, Order::Liked), ["Bert", "Carla", "Anna"]);
+    db.save_progress(1, &key("Anna"), 0, 0).unwrap();
+    assert_eq!(order(&db, Order::Latest), ["Anna", "Bert", "Carla"]);
+    assert_eq!(order(&db, Order::Name), ["Anna", "Bert", "Carla"]);
+    assert_eq!(db.favorite_groups(playlist.id, 1, Kind::Live).unwrap(), ["A", "B"]);
 }
 
 #[test]

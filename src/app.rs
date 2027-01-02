@@ -1,6 +1,6 @@
 //! De interface: lijsten, gids, details en beheer.
 
-use crate::db::{Db, Filter, Item, Kind, PlanState, Planned, Playlist, Profile, Program, Query, Watched, now};
+use crate::db::{Db, Filter, Item, Kind, Order, PlanState, Planned, Playlist, Profile, Program, Query, Watched, now};
 use crate::player::{self, Outcome, PlayerScreen, clock};
 use crate::recording::{self, Recording};
 use crate::schedule;
@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x30);
 /// Dark enough for small white letters.
@@ -180,6 +181,8 @@ struct ListState {
     group: Option<String>,
     language: Option<String>,
     filter: Filter,
+    /// Of the favorites.
+    order: Order,
     groups: Vec<String>,
     languages: Vec<String>,
     items: Vec<Item>,
@@ -333,6 +336,8 @@ pub struct App {
     detail: Option<Detail>,
     add: Option<AddForm>,
     player: Option<PlayerScreen>,
+    /// The title or channel that plays, for the order of the favorites.
+    watching: Option<(String, Instant)>,
     /// The player sits next to the channel list, or in a corner of any other screen, instead of filling the window.
     docked: bool,
     detail_scrolled: Cell<bool>,
@@ -406,6 +411,7 @@ impl App {
             detail: None,
             add: None,
             player: None,
+            watching: None,
             docked: false,
             detail_scrolled: Cell::new(false),
             to_corner: false,
@@ -804,7 +810,7 @@ impl App {
         let Some(playlist) = &self.playlist else { return Ok(vec![]) };
         let mut rows = vec![];
         for &(title, kind, filter) in wanted {
-            let items = self.db.find(&Query { playlist: playlist.id, profile: self.profile, kind, search, group: None, language: None, filter }, 0, ROW)?;
+            let items = self.db.find(&Query { playlist: playlist.id, profile: self.profile, kind, search, group: None, language: None, filter, order: Order::default() }, 0, ROW)?;
             if !items.is_empty() {
                 rows.push(Row { title, kind, filter, items });
             }
@@ -1008,6 +1014,7 @@ impl App {
         // First, because closing the old player lets the screen sleep again.
         self.end_player();
         let Some(vlc) = &self.vlc else { return };
+        self.watching = Some((parent.as_ref().unwrap_or(&item).key.clone(), Instant::now()));
         self.player = Some(PlayerScreen::new(item, parent, start, self.player_settings.clone(), has_next, intro, vlc, &self.ctx));
     }
 
@@ -1028,7 +1035,22 @@ impl App {
         self.home.loaded = 0;
     }
 
+    /// What is watched longer counts for more in the order of the favorites. Passing by does not count.
+    fn learn_taste(&mut self) {
+        let Some((key, since)) = self.watching.take() else { return };
+        let minutes = since.elapsed().as_secs_f64() / 60.0;
+        if minutes >= 1.0 {
+            let result = self.db.watched_for(self.profile, &key, minutes, now());
+            self.check(result);
+            for list in self.lists.iter_mut().filter(|l| l.filter == Filter::Favorites) {
+                list.loaded = 0;
+            }
+            self.home.loaded = 0;
+        }
+    }
+
     fn end_player(&mut self) {
+        self.learn_taste();
         if self.player.take().is_some_and(|p| p.recording().is_some()) {
             self.notice = Some((t!("Recording saved", "Opname bewaard").into(), t!("You left the channel, so the recording has stopped. Watch it in Replay.", "Je verliet de zender, dus de opname is gestopt. Bekijk hem bij Kijk terug.").into()));
         }
@@ -1325,6 +1347,16 @@ impl App {
                 for item in &row.items {
                     if row.kind == Kind::Live { self.channel_tile(ui, size, item, actions) } else { _ = self.poster(ui, size, item, actions) }
                 }
+                // At the end there is more: with a remote the button at the top is far away by then.
+                if row.items.len() >= ROW {
+                    let (rect, response) = clickable(ui, size, t!("All", "Alles"));
+                    let card = if row.kind == Kind::Live { rect.shrink(6.0) } else { Rect::from_min_size(rect.min + Vec2::splat(6.0), vec2(size.x - 12.0, (size.x - 12.0) * 1.5)) };
+                    panel(ui, card, 12.0, if response.hovered() || response.has_focus() { RAISED } else { SURFACE });
+                    ui.painter().text(card.center(), egui::Align2::CENTER_CENTER, t!("All", "Alles"), FontId::new(18.0, semibold()), TEXT);
+                    if response.clicked() {
+                        actions.push(Action::Show(row.kind, row.filter, search.to_owned()));
+                    }
+                }
                 ui.add_space(margin);
             });
             remote::follow(ui, remote::CARD);
@@ -1399,13 +1431,14 @@ impl App {
                 if list.language.as_ref().is_some_and(|l| !list.languages.contains(l)) {
                     list.language = None;
                 }
-                list.groups = self.db.groups(playlist, kind, list.language.as_deref())?;
+                // Of the favorites only the categories that have some.
+                list.groups = if list.filter == Filter::Favorites { self.db.favorite_groups(playlist, self.profile, kind)? } else { self.db.groups(playlist, kind, list.language.as_deref())? };
                 if list.group.as_ref().is_some_and(|g| !list.groups.contains(g)) {
                     list.group = None;
                 }
             }
             let (group, language) = (list.group.as_deref(), list.language.as_deref());
-            let query = Query { playlist, profile: self.profile, kind, search: &list.search, group, language, filter: list.filter };
+            let query = Query { playlist, profile: self.profile, kind, search: &list.search, group, language, filter: list.filter, order: list.order };
             self.db.find(&query, offset, PAGE)
         })();
         list.loaded = self.version;
@@ -1538,6 +1571,14 @@ impl App {
                 });
             });
         });
+        let list = &mut self.lists[index];
+        if list.filter == Filter::Favorites && (changed || !list.items.is_empty()) {
+            ui.horizontal_wrapped(|ui| {
+                for (order, label) in [(Order::Liked, t!("Watched most", "Meest bekeken")), (Order::Latest, t!("Watched last", "Laatst bekeken")), (Order::Name, t!("A to Z", "A tot Z"))] {
+                    changed |= choice(ui, &mut list.order, order, label);
+                }
+            });
+        }
         ui.add_space(4.0);
         let list = &mut self.lists[index];
         let mut scroll = egui::ScrollArea::vertical().id_salt(("list", index)).auto_shrink(false);
