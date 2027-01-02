@@ -16,15 +16,22 @@ const ROWS: usize = 8;
 const SAMPLES: usize = 4;
 
 /// Brightness of a grid of points, and the average of each cell.
-fn cells([width, height]: [usize; 2], pixels: &[u8], mut each: impl FnMut(i32)) -> [[i32; COLUMNS]; ROWS] {
+/// `line` is the length of a line in memory when there is only brightness, or 0 for RGBA.
+fn cells([width, height]: [usize; 2], line: usize, pixels: &[u8], mut each: impl FnMut(i32)) -> [[i32; COLUMNS]; ROWS] {
     let mut cells = [[0; COLUMNS]; ROWS];
     for (r, row) in cells.iter_mut().enumerate() {
         for (c, cell) in row.iter_mut().enumerate() {
             for i in 0..SAMPLES * SAMPLES {
                 let x = (c * SAMPLES + i % SAMPLES) * 2 + 1;
                 let y = (r * SAMPLES + i / SAMPLES) * 2 + 1;
-                let at = (y * height / (ROWS * SAMPLES * 2) * width + x * width / (COLUMNS * SAMPLES * 2)) * 4;
-                let light = (pixels[at] as i32 * 2 + pixels[at + 1] as i32 * 5 + pixels[at + 2] as i32) / 8;
+                let [x, y] = [x * width / (COLUMNS * SAMPLES * 2), y * height / (ROWS * SAMPLES * 2)];
+                let light = if line > 0 {
+                    // Black is 16 in a stream and white 235.
+                    ((pixels[y * line + x] as i32 - 16) * 255 / 219).clamp(0, 255)
+                } else {
+                    let at = (y * width + x) * 4;
+                    (pixels[at] as i32 * 2 + pixels[at + 1] as i32 * 5 + pixels[at + 2] as i32) / 8
+                };
                 each(light);
                 *cell += light;
             }
@@ -33,10 +40,10 @@ fn cells([width, height]: [usize; 2], pixels: &[u8], mut each: impl FnMut(i32)) 
     cells
 }
 
-/// What an RGBA picture looks like: where it gets darker from left to right. 0 when there is too little to see.
-pub fn look(size: [usize; 2], pixels: &[u8]) -> u64 {
+/// What a picture looks like: where it gets darker from left to right. 0 when there is too little to see.
+pub fn look(size: [usize; 2], line: usize, pixels: &[u8]) -> u64 {
     let (mut bits, mut clear) = (0, 0);
-    for row in cells(size, pixels, |_| ()) {
+    for row in cells(size, line, pixels, |_| ()) {
         for pair in row.windows(2) {
             let change = pair[0] - pair[1];
             bits = bits << 1 | u64::from(change > 0);
@@ -47,9 +54,9 @@ pub fn look(size: [usize; 2], pixels: &[u8]) -> u64 {
 }
 
 /// Whether the picture can be end credits: light letters on black.
-pub fn looks_like_credits(size: [usize; 2], pixels: &[u8]) -> bool {
+pub fn looks_like_credits(size: [usize; 2], line: usize, pixels: &[u8]) -> bool {
     let (mut dark, mut light) = (0, 0);
-    cells(size, pixels, |value| {
+    cells(size, line, pixels, |value| {
         dark += usize::from(value < 30);
         light += usize::from(value > 110);
     });
@@ -178,11 +185,14 @@ mod tests {
     fn looks_at_pictures() {
         let size = [320, 180];
         let picture = |f: fn(usize, usize) -> u8| (0..size[0] * size[1]).flat_map(|i| [f(i % size[0], i / size[0]); 4]).collect::<Vec<_>>();
-        assert_eq!(look(size, &picture(|_, _| 0)), 0);
-        let stripes = look(size, &picture(|x, y| ((x / 30 + y / 40) % 2 * 200) as u8));
-        assert!(stripes != 0 && same(stripes, look(size, &picture(|x, y| ((x / 30 + y / 40) % 2 * 190 + 9) as u8))));
-        assert!(!looks_like_credits(size, &picture(|_, _| 0)));
-        assert!(looks_like_credits(size, &picture(|x, y| if (130..190).contains(&x) && y % 30 < 14 { 230 } else { 4 })));
-        assert!(!looks_like_credits(size, &picture(|x, _| (x / 2) as u8)));
+        assert_eq!(look(size, 0, &picture(|_, _| 0)), 0);
+        let stripes = look(size, 0, &picture(|x, y| ((x / 30 + y / 40) % 2 * 200) as u8));
+        assert!(stripes != 0 && same(stripes, look(size, 0, &picture(|x, y| ((x / 30 + y / 40) % 2 * 190 + 9) as u8))));
+        // The same picture as brightness only, as a television box gets it.
+        let light: Vec<u8> = picture(|x, y| ((x / 30 + y / 40) % 2 * 200) as u8).chunks(4).map(|p| (16 + p[0] as u32 * 219 / 255) as u8).collect();
+        assert!(same(stripes, look(size, size[0], &light)));
+        assert!(!looks_like_credits(size, 0, &picture(|_, _| 0)));
+        assert!(looks_like_credits(size, 0, &picture(|x, y| if (130..190).contains(&x) && y % 30 < 14 { 230 } else { 4 })));
+        assert!(!looks_like_credits(size, 0, &picture(|x, _| (x / 2) as u8)));
     }
 }

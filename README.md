@@ -19,6 +19,7 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - **Intro overslaan**: de app vergelijkt beelden van afleveringen die je bekijkt. Na twee afleveringen van een seizoen, elk vanaf het begin, kent hij het intro; vanaf de derde staat de knop er. Bestanden met hoofdstukken hebben hem meteen.
 - Sluit je het grote beeld, dan speelt het verder in een hoek van het scherm. Was het gepauzeerd, dan stopt het.
 - Grootte op het scherm: van 60 tot 130%, bij Instellingen; kleiner toont op een grote tv meer tegelijk.
+- Info over de stream: een balk met codec, fps, gemiste beelden, bitrate en geluid, aan en uit bij Beeld of met de toets I.
 - Opschalen (staat standaard uit, aan te zetten bij Beeld in de speler): beeld met een lage resolutie wordt scherper vergroot met wat je videokaart zelf biedt: NVIDIA RTX Video of Intel Video Super Resolution (Windows), Apple MetalFX (macOS 13 of nieuwer). Op alle andere apparaten met AMD FSR 1; nieuwere FSR-versies hebben gegevens nodig die alleen games hebben.
 - **Kwaliteit van opschalen**: een schuif van zacht naar scherp, met meer detail en diepte.
 - Ruis verminderen, op elk apparaat.
@@ -152,6 +153,7 @@ Bijwerken op Windows vervangt alleen het programma. Heeft een versie een andere 
 | `src/player.rs`, `app.rs` | Afspeelscherm en de overige schermen |
 | `src/update.rs` | Nieuwe versies zoeken en installeren |
 | `src/enhance*.rs` | Ruis verminderen, en opschalen via NVIDIA, Intel of Apple |
+| `src/yuv.rs` | Beeld als helderheid en kleur apart tekenen, op Android |
 | `src/upscale.rs`, `glass.rs` | Opschalen met FSR 1 en matglas op de grafische kaart |
 | `src/remote.rs` | Bediening met een afstandsbediening. Op een computer te proberen met `PULSETV_TV=1` en de pijltjestoetsen |
 | `src/swipe.rs` | Vegen over rijen: omhoog en omlaag verschuift de pagina |
