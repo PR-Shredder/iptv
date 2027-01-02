@@ -21,3 +21,4 @@ mod vlc;
 mod window;
 pub mod xmltv;
 pub mod xtream;
+mod yuv;

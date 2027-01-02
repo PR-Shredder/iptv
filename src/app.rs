@@ -464,6 +464,7 @@ impl App {
             sound_device: self.db.text_setting("sound_device")?,
             direct_sound: self.db.setting("direct_sound")? != 0,
             autoplay: self.db.setting("no_autoplay")? == 0,
+            info: self.db.setting("stream_info")? != 0,
         };
         self.on_now_at = 0;
         self.version += 1;

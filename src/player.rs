@@ -3,8 +3,8 @@
 use crate::app::{ACCENT, BADGE, FULL, bar, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
 use crate::db::{Item, Kind, Program, now};
 use crate::intro::{self, Finder};
-use crate::{enhance, glass, platform, remote, upscale, window};
-use crate::vlc::{Player, State, Tracks, Vlc};
+use crate::{enhance, glass, platform, remote, upscale, window, yuv};
+use crate::vlc::{Player, State, Stats, Tracks, Vlc};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
@@ -57,6 +57,13 @@ pub struct PlayerScreen {
     recording: Option<(PathBuf, Instant)>,
     /// Recording is done by the server: who it is for now, or nobody yet. Nothing when this device does it.
     pub on_server: Option<Option<String>>,
+    /// For the information bar: the last measurement, pictures per second (made, shown), missed, and how often it waited.
+    measured: (Stats, Instant),
+    rates: [f32; 2],
+    missed: f32,
+    seconds: u32,
+    waits: u32,
+    was_waiting: bool,
     /// A short message in view.
     message: Option<(&'static str, Instant)>,
 }
@@ -74,6 +81,10 @@ const NONE: &str = "-";
 /// Settings with the sound and subtitles the viewer chose last.
 pub const LANGUAGES: [&str; 2] = ["audio_language", "subtitle_language"];
 
+fn state_plays(player: &Player) -> bool {
+    player.state() == State::Playing
+}
+
 /// What the viewer chose before.
 #[derive(Clone, Default)]
 pub struct Settings {
@@ -87,6 +98,8 @@ pub struct Settings {
     pub direct_sound: bool,
     /// Starts the next episode by itself.
     pub autoplay: bool,
+    /// The grey bar with what plays and how well.
+    pub info: bool,
 }
 
 pub enum Outcome {
@@ -145,6 +158,12 @@ impl PlayerScreen {
             heights: [0; 2],
             recording: None,
             on_server: None,
+            measured: (Stats::default(), now),
+            rates: [0.0; 2],
+            missed: 0.0,
+            seconds: 0,
+            waits: 0,
+            was_waiting: false,
             message: None,
         };
         platform::keep_awake(true);
@@ -168,10 +187,11 @@ impl PlayerScreen {
         self.error = None;
         self.paused = false;
         self.recording = None;
+        (self.measured, self.missed, self.seconds, self.rates) = ((Stats::default(), Instant::now()), 0.0, 0, [0.0; 2]);
         let started = match vlc {
             Ok(vlc) => {
                 let ctx = ctx.clone();
-                vlc.play(&self.item.url, if self.is_live() { 0 } else { self.position }, &self.settings.sound_device, move || ctx.request_repaint())
+                vlc.play(&self.item.url, if self.is_live() { 0 } else { self.position }, &self.settings.sound_device, self.wants_planes(), move || ctx.request_repaint())
             }
             Err(error) => Err(anyhow::anyhow!("{error}")),
         };
@@ -182,6 +202,11 @@ impl PlayerScreen {
             }
             Err(error) => self.error = Some(error.to_string()),
         }
+    }
+
+    /// On a television box or a phone, unless something has to change the picture itself first.
+    fn wants_planes(&self) -> bool {
+        (platform::tv() || cfg!(target_os = "android")) && yuv::available() && self.settings.upscaling == OFF && !self.settings.denoise
     }
 
     /// The folder of the recording that is being made.
@@ -341,6 +366,16 @@ impl PlayerScreen {
                 self.controls(ui, area, &mut outcomes, on_now);
             });
         }
+        // A choice that needs the picture in another form, or a graphics driver that can't do it: start again at the same place.
+        if self.recording.is_none() && self.player.as_ref().is_some_and(|p| p.is_planar() != self.wants_planes()) {
+            self.start(vlc, &ctx);
+        }
+        let waiting = self.has_played && self.is_waiting();
+        self.waits += u32::from(waiting && !self.was_waiting);
+        self.was_waiting = waiting;
+        if self.settings.info {
+            self.info_bar(ui, area, 84.0 * opacity);
+        }
         self.offers(ui, area, &mut outcomes);
         if self.volume_changed.elapsed() < Duration::from_millis(1200) && self.has_played && !in_menu && self.show_volume {
             let text = if self.muted { t!("Muted", "Gedempt").to_owned() } else { tf!("Volume {}%", "Volume {}%", self.settings.volume) };
@@ -462,6 +497,10 @@ impl PlayerScreen {
         let slot = self.slot_now();
         let look = slot.is_some();
         let Some(player) = &self.player else { return };
+        if player.is_planar() {
+            self.draw_planes(ui, area, radius);
+            return;
+        }
         let mut new_size = false;
         let source = &mut self.source;
         let texture = &mut self.texture;
@@ -469,7 +508,7 @@ impl PlayerScreen {
         player.take_frame(|from, size, pixels| {
             new_size = *source != from;
             *source = from;
-            seen = look.then(|| (intro::look(size, pixels), intro::looks_like_credits(size, pixels)));
+            seen = look.then(|| (intro::look(size, 0, pixels), intro::looks_like_credits(size, 0, pixels)));
             let image = egui::ColorImage::from_rgba_premultiplied(size, pixels);
             match texture {
                 Some(t) if t.resolution() == size => t.set(image, egui::TextureOptions::LINEAR),
@@ -484,13 +523,7 @@ impl PlayerScreen {
         }
         let Some(player) = &self.player else { return };
         if let Some(texture) = &self.texture {
-            let size = vec2(self.source[0] as f32 * self.aspect, self.source[1] as f32);
-            let size = size * (area.width() / size.x).min(area.height() / size.y);
-            // Narrow bars look like a mistake, and nobody sees a picture that is a little wider. 6.5% is a maximized window with a taskbar.
-            let size = if (area.width() / size.x).max(area.height() / size.y) < 1.065 { area.size() } else { size };
-            let picture = Rect::from_center_size(area.center(), size);
-            // With bars beside the picture, only the frame around it is rounded.
-            let radius = if (area.size() - size).max_elem() < 4.0 { radius } else { 0.0 };
+            let (picture, radius) = self.place(area, radius);
             self.heights = [self.source[1], (picture.height() * ui.ctx().pixels_per_point()).round() as usize];
             let improve = self.settings.upscaling != OFF && radius == 0.0;
             let enlarge = improve && self.heights[1] > self.heights[0];
@@ -510,6 +543,73 @@ impl PlayerScreen {
             }
             ui.painter().add(RectShape::filled(picture, radius, Color32::WHITE).with_texture(texture.id(), FULL));
         }
+    }
+
+    /// Where the picture goes, and how round its corners are.
+    fn place(&self, area: Rect, radius: f32) -> (Rect, f32) {
+        let size = vec2(self.source[0] as f32 * self.aspect, self.source[1] as f32);
+        let size = size * (area.width() / size.x).min(area.height() / size.y);
+        // Narrow bars look like a mistake, and nobody sees a picture that is a little wider. 6.5% is a maximized window with a taskbar.
+        let size = if (area.width() / size.x).max(area.height() / size.y) < 1.065 { area.size() } else { size };
+        // With bars beside the picture, only the frame around it is rounded.
+        (Rect::from_center_size(area.center(), size), if (area.size() - size).max_elem() < 4.0 { radius } else { 0.0 })
+    }
+
+    /// The picture as the decoder made it: see yuv.rs.
+    fn draw_planes(&mut self, ui: &mut Ui, area: Rect, radius: f32) {
+        let slot = self.slot_now();
+        let Some(player) = &self.player else { return };
+        let Some(picture) = player.planes() else { return };
+        let (size, seen) = player
+            .with_brightness(|size, line, light| (size, slot.is_some().then(|| (intro::look(size, line, light), intro::looks_like_credits(size, line, light)))))
+            .unwrap_or_default();
+        if self.source != size {
+            self.source = size;
+            self.aspect = player.pixel_aspect();
+        }
+        if let (Some(slot), Some((look, credits))) = (slot, seen) {
+            self.watch(slot, look, credits);
+        }
+        let (place, radius) = self.place(area, radius);
+        self.heights = [self.source[1], (place.height() * ui.ctx().pixels_per_point()).round() as usize];
+        ui.painter().add(yuv::shape(place, radius, picture));
+    }
+
+    /// What plays and how well, in a grey bar over the picture.
+    fn info_bar(&mut self, ui: &mut Ui, area: Rect, below: f32) {
+        let Some(player) = &self.player else { return };
+        if self.measured.1.elapsed() >= Duration::from_secs(1) {
+            let (new, seconds) = (player.stats(), self.measured.1.elapsed().as_secs_f32());
+            let old = std::mem::replace(&mut self.measured.0, new);
+            self.measured.1 = Instant::now();
+            let now = &self.measured.0;
+            let rate = |now: i64, old: i64| (now - old).max(0) as f32 / seconds;
+            // What VLC had ready or threw away because it was late, and what of that reached the screen.
+            self.rates = [rate(now.made + now.late, old.made + old.late), rate(now.drawn, old.drawn)];
+            // The first seconds something is always passed over, while it starts.
+            self.seconds += 1;
+            if self.seconds > 3 && state_plays(player) && self.rates[0] - self.rates[1] > 1.5 {
+                self.missed += (self.rates[0] - self.rates[1]) * seconds;
+            }
+        }
+        let (s, [came, shown]) = (&self.measured.0, self.rates);
+        let text = [
+            format!("{} {}×{}", s.video, s.size[0], s.size[1]),
+            if s.fps > 0.0 { tf!("{} fps, shown {}", "{} fps, getoond {}", s.fps.round(), shown.round()) } else { tf!("{} fps, shown {}", "{} fps, getoond {}", came.round(), shown.round()) },
+            tf!("missed {}", "gemist {}", self.missed.round()),
+            tf!("{} Mbit/s", "{} Mbit/s", format!("{:.1}", s.bitrate)),
+            s.audio.clone(),
+            tf!("waited {}x", "gewacht {}x", self.waits),
+            tf!("errors {}", "fouten {}", s.broken + s.lost_sound),
+            format!("{:.1} ms {}", s.upload, if player.is_planar() { "YUV" } else { "RGBA" }),
+        ];
+        let text = text.into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("   |   ");
+        let bad = state_plays(player) && came > 5.0 && shown < came * 0.93;
+        let galley = ui.painter().layout(text, FontId::proportional(13.0), if bad { BADGE } else { Color32::from_gray(225) }, area.width() - 24.0);
+        let bar = Rect::from_min_size(pos2(area.left(), area.top() + below), vec2(area.width(), galley.size().y + 10.0));
+        ui.painter().rect_filled(bar, 0.0, Color32::from_rgba_unmultiplied(60, 60, 64, 205));
+        ui.painter().galley(pos2(bar.center().x - galley.size().x / 2.0, bar.top() + 5.0), galley, Color32::WHITE);
+        ui.ctx().request_repaint_after(Duration::from_millis(500));
     }
 
     fn glass_button(&self, ui: &mut Ui, center: egui::Pos2, size: f32, glyph: &str, label: &str) -> egui::Response {
@@ -600,6 +700,10 @@ impl PlayerScreen {
         }
         if pressed(Key::N) && self.has_next {
             outcomes.push(Outcome::Next);
+        }
+        if pressed(Key::I) {
+            self.settings.info = !self.settings.info;
+            outcomes.push(Outcome::Set("stream_info", self.settings.info.into()));
         }
         if pressed(Key::F) || pressed(Key::F11) {
             toggle_fullscreen(ctx);
@@ -784,6 +888,11 @@ impl PlayerScreen {
             if menu_row(ui, t!("Reduce noise", "Ruis verminderen"), self.settings.denoise) {
                 self.settings.denoise = !self.settings.denoise;
                 outcomes.push(Outcome::Set("denoise", self.settings.denoise.into()));
+            }
+            ui.separator();
+            if menu_row(ui, t!("Information about the stream", "Info over de stream"), self.settings.info) {
+                self.settings.info = !self.settings.info;
+                outcomes.push(Outcome::Set("stream_info", self.settings.info.into()));
             }
         });
         let Some(player) = &self.player else { return };

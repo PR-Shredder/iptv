@@ -32,6 +32,7 @@ api! {
     media_tracks_release(*mut *mut Track, c_uint);
     media_player_new_from_media(Ptr) -> Ptr;
     media_player_get_media(Ptr) -> Ptr;
+    media_get_stats(Ptr, *mut RawStats) -> c_int;
     media_player_release(Ptr);
     media_player_play(Ptr) -> c_int;
     media_player_set_pause(Ptr, c_int);
@@ -118,8 +119,56 @@ struct Track {
     kind: c_int,
     profile: c_int,
     level: c_int,
+    /// For sound it points to an `AudioTrack`.
     video: *const VideoTrack,
     // More fields follow; they are not used here.
+}
+
+#[repr(C)]
+struct AudioTrack {
+    channels: c_uint,
+    rate: c_uint,
+}
+
+/// `libvlc_media_stats_t`
+#[repr(C)]
+#[derive(Default)]
+struct RawStats {
+    read_bytes: c_int,
+    input_bitrate: f32,
+    demux_read_bytes: c_int,
+    demux_bitrate: f32,
+    demux_corrupted: c_int,
+    demux_discontinuity: c_int,
+    decoded_video: c_int,
+    decoded_audio: c_int,
+    displayed: c_int,
+    lost: c_int,
+    played_buffers: c_int,
+    lost_buffers: c_int,
+    sent_packets: c_int,
+    sent_bytes: c_int,
+    send_bitrate: f32,
+}
+
+/// What the stream is and how well it plays, for the information bar. Counts are since the start.
+#[derive(Default, Clone, Debug)]
+pub struct Stats {
+    pub video: String,
+    pub size: [usize; 2],
+    pub fps: f32,
+    pub audio: String,
+    /// In megabits per second.
+    pub bitrate: f32,
+    /// Too late to be shown, according to VLC.
+    pub late: i64,
+    /// Pictures VLC made, and those of them that reached the screen.
+    pub made: i64,
+    pub drawn: i64,
+    pub broken: i64,
+    pub lost_sound: i64,
+    /// Time to bring one picture to the graphics chip, in milliseconds.
+    pub upload: f32,
 }
 
 #[repr(C)]
@@ -128,6 +177,8 @@ struct VideoTrack {
     width: c_uint,
     sar_num: c_uint,
     sar_den: c_uint,
+    fps_num: c_uint,
+    fps_den: c_uint,
 }
 
 #[repr(C)]
@@ -299,13 +350,14 @@ impl Vlc {
     }
 
     /// `on_frame` is called from a VLC thread for every new picture.
-    pub fn play(&'static self, url: &str, start_ms: i64, device: &str, on_frame: impl Fn() + Send + Sync + 'static) -> Result<Player> {
+    pub fn play(&'static self, url: &str, start_ms: i64, device: &str, planar: bool, on_frame: impl Fn() + Send + Sync + 'static) -> Result<Player> {
         let url = CString::new(url)?;
         let screen = Box::into_raw(Box::new(Screen {
             back: vec![],
             size: [0; 2],
+            planar,
             enhancer: Enhancer::default(),
-            front: Arc::default(),
+            front: Arc::new(Mutex::new(Front { planar, ..Default::default() })),
             on_frame: Box::new(on_frame),
         }));
         unsafe {
@@ -424,12 +476,18 @@ struct Front {
     source: [usize; 2],
     is_new: bool,
     wanted: Wanted,
+    /// Brightness and color apart (I420), as the decoder makes it: less than half to copy, and the graphics chip does the colors.
+    planar: bool,
+    made: i64,
+    drawn: i64,
+    upload: f32,
 }
 
 /// Owned by VLC's video thread while playing. VLC handles one picture at a time: lock, fill, display.
 struct Screen {
     back: Vec<u8>,
     size: [usize; 2],
+    planar: bool,
     enhancer: Enhancer,
     front: Arc<Mutex<Front>>,
     on_frame: Box<dyn Fn() + Send + Sync>,
@@ -452,9 +510,18 @@ unsafe extern "C" fn setup(
         let scale = (1920.0 / *width as f64).min(1080.0 / *height as f64).min(1.0);
         *width = (*width as f64 * scale) as c_uint;
         *height = (*height as f64 * scale) as c_uint;
-        std::ptr::copy_nonoverlapping(c"RGBA".as_ptr(), chroma, 4);
-        *pitches = *width * 4;
-        *lines = *height;
+        if screen.planar {
+            std::ptr::copy_nonoverlapping(c"I420".as_ptr(), chroma, 4);
+            let pitch = crate::yuv::pitch(*width as usize) as c_uint;
+            for (i, (p, l)) in [(pitch, *height), (pitch / 2, height.read().div_ceil(2)), (pitch / 2, height.read().div_ceil(2))].into_iter().enumerate() {
+                *pitches.add(i) = p;
+                *lines.add(i) = l;
+            }
+        } else {
+            std::ptr::copy_nonoverlapping(c"RGBA".as_ptr(), chroma, 4);
+            *pitches = *width * 4;
+            *lines = *height;
+        }
         screen.size = [*width as usize, *height as usize];
         1
     }
@@ -464,6 +531,14 @@ unsafe extern "C" fn lock(opaque: Ptr, planes: *mut Ptr) -> Ptr {
     unsafe {
         let screen = &mut *opaque.cast::<Screen>();
         // VLC's converters may write a little past the last line.
+        if screen.planar {
+            let parts = crate::yuv::parts(screen.size);
+            screen.back.resize(parts[2].end + 64, 0);
+            for (i, part) in parts.into_iter().enumerate() {
+                *planes.add(i) = screen.back.as_mut_ptr().add(part.start).cast();
+            }
+            return null_mut();
+        }
         screen.back.resize(screen.size[0] * screen.size[1] * 4 + 64, 0);
         *planes = screen.back.as_mut_ptr().cast();
         null_mut()
@@ -473,13 +548,14 @@ unsafe extern "C" fn lock(opaque: Ptr, planes: *mut Ptr) -> Ptr {
 unsafe extern "C" fn display(opaque: Ptr, _picture: Ptr) {
     let screen = unsafe { &mut *opaque.cast::<Screen>() };
     let wanted = screen.front.lock().unwrap().wanted;
-    let size = screen.enhancer.run(&mut screen.back, screen.size, wanted);
+    let size = if screen.planar { screen.size } else { screen.enhancer.run(&mut screen.back, screen.size, wanted) };
     {
         let mut front = screen.front.lock().unwrap();
         std::mem::swap(&mut front.pixels, &mut screen.back);
         front.size = size;
         front.source = screen.size;
         front.is_new = true;
+        front.made += 1;
     }
     (screen.on_frame)();
 }
@@ -502,8 +578,83 @@ impl Player {
     pub fn take_frame(&self, show: impl FnOnce([usize; 2], [usize; 2], &[u8])) {
         let mut front = self.front.lock().unwrap();
         if std::mem::take(&mut front.is_new) {
+            front.drawn += 1;
+            let start = std::time::Instant::now();
             show(front.source, front.size, &front.pixels[..front.size[0] * front.size[1] * 4]);
+            front.upload = front.upload * 0.95 + start.elapsed().as_secs_f32() * 50.0;
         }
+    }
+
+    pub fn is_planar(&self) -> bool {
+        self.front.lock().unwrap().planar
+    }
+
+    /// The newest picture as brightness and color apart. Nothing is copied: the drawing itself brings it to the graphics chip.
+    pub fn planes(&self) -> Option<crate::yuv::Picture> {
+        let front = self.front.lock().unwrap();
+        (front.planar && front.made > 0).then(|| {
+            let shared = self.front.clone();
+            crate::yuv::Picture::new(front.size, move |upload| {
+                let mut front = shared.lock().unwrap();
+                if std::mem::take(&mut front.is_new) {
+                    let start = std::time::Instant::now();
+                    upload(front.size, &front.pixels);
+                    front.drawn += 1;
+                    front.upload = front.upload * 0.95 + start.elapsed().as_secs_f32() * 50.0;
+                }
+            })
+        })
+    }
+
+    /// Brightness of the newest picture, one byte each, with the length of a line in memory.
+    pub fn with_brightness<T>(&self, work: impl FnOnce([usize; 2], usize, &[u8]) -> T) -> Option<T> {
+        let front = self.front.lock().unwrap();
+        (front.planar && front.made > 0).then(|| work(front.size, crate::yuv::pitch(front.size[0]), &front.pixels[crate::yuv::parts(front.size)[0].clone()]))
+    }
+
+    /// How it plays now.
+    pub fn stats(&self) -> Stats {
+        let api = &self.vlc.api;
+        let mut stats = {
+            let f = self.front.lock().unwrap();
+            Stats { size: f.source, made: f.made, drawn: f.drawn, upload: f.upload, ..Default::default() }
+        };
+        unsafe {
+            let media = (api.media_player_get_media)(self.player);
+            if media.is_null() {
+                return stats;
+            }
+            let mut raw = RawStats::default();
+            if (api.media_get_stats)(media, &mut raw) != 0 {
+                stats.bitrate = raw.demux_bitrate * 8.0;
+                stats.late = raw.lost.into();
+                stats.broken = i64::from(raw.demux_corrupted) + i64::from(raw.demux_discontinuity);
+                stats.lost_sound = raw.lost_buffers.into();
+            }
+            let playing = self.track(Tracks::Audio);
+            let mut tracks = null_mut();
+            let count = (api.media_tracks_get)(media, &mut tracks);
+            for i in 0..count as usize {
+                let track = &**tracks.add(i);
+                if track.video.is_null() {
+                    continue;
+                }
+                if track.kind == 1 {
+                    let v = &*track.video;
+                    stats.video = codec(track.codec);
+                    stats.fps = if v.fps_den > 0 { v.fps_num as f32 / v.fps_den as f32 } else { 0.0 };
+                } else if track.kind == 0 && (stats.audio.is_empty() || track.id == playing) {
+                    let a = &*track.video.cast::<AudioTrack>();
+                    let channels = match a.channels { 1 => "mono".into(), 2 => "stereo".into(), 6 => "5.1".into(), 8 => "7.1".into(), n => format!("{n} ch") };
+                    stats.audio = format!("{} {} kHz {channels}", codec(track.codec), a.rate as f32 / 1000.0);
+                }
+            }
+            if count > 0 {
+                (api.media_tracks_release)(tracks, count);
+            }
+            (api.media_release)(media);
+        }
+        stats
     }
 
     pub fn state(&self) -> State {
@@ -719,6 +870,23 @@ impl Drop for Player {
     }
 }
 
+/// The name people know for the four letters VLC uses.
+fn codec(letters: u32) -> String {
+    let bytes = letters.to_le_bytes();
+    match &bytes {
+        b"h264" => "H.264".into(),
+        b"hevc" => "H.265".into(),
+        b"mpgv" | b"mp2v" => "MPEG-2".into(),
+        b"av01" => "AV1".into(),
+        b"mp4a" => "AAC".into(),
+        b"a52 " => "Dolby Digital".into(),
+        b"eac3" => "Dolby Digital Plus".into(),
+        b"mpga" => "MPEG audio".into(),
+        b"dts " => "DTS".into(),
+        other => String::from_utf8_lossy(other).trim().to_uppercase(),
+    }
+}
+
 /// VLC says "Track 1 - [English]" or "Commentary - [English]"; the language is what matters.
 fn track_name(name: &str, number: usize) -> String {
     let (title, language) = match name.rsplit_once('[') {
@@ -753,7 +921,7 @@ mod tests {
     #[ignore]
     fn plays_and_switches_tracks() {
         let file = url::Url::from_file_path(std::path::absolute("tests/tracks.mp4").unwrap()).unwrap();
-        let player = Vlc::load(false).unwrap().play(file.as_str(), 0, "", || ()).unwrap();
+        let player = Vlc::load(false).unwrap().play(file.as_str(), 0, "", false, || ()).unwrap();
         wait("playing", || player.state() == State::Playing && player.time() > 0);
         let size = std::cell::Cell::new([0; 2]);
         wait("picture", || {
@@ -778,7 +946,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pulsetv-record-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = url::Url::from_file_path(std::path::absolute("tests/tracks.mp4").unwrap()).unwrap();
-        let play = |url: &str| Vlc::load(false).unwrap().play(url, 0, "", || ()).unwrap();
+        let play = |url: &str| Vlc::load(false).unwrap().play(url, 0, "", false, || ()).unwrap();
         let player = play(file.as_str());
         wait("playing", || player.state() == State::Playing && player.time() > 0);
         assert!(!player.is_recording());
@@ -792,7 +960,7 @@ mod tests {
         let pictures = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let seen = pictures.clone();
         let on_frame = move || _ = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let player = Vlc::load(false).unwrap().play(url::Url::from_file_path(&made).unwrap().as_str(), 0, "", on_frame).unwrap();
+        let player = Vlc::load(false).unwrap().play(url::Url::from_file_path(&made).unwrap().as_str(), 0, "", false, on_frame).unwrap();
         wait("the recorded picture", || pictures.load(std::sync::atomic::Ordering::Relaxed) > 5);
         wait("its length", || player.length() > 2000);
         drop(player);
