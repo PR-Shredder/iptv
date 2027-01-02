@@ -2207,6 +2207,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 160.0).min(320.0);
+                remote::name_field(ui.ctx(), t!("Name of new profile", "Naam van nieuw profiel"));
                 let field = remote::text_field(ui, [width, 40.0], &mut self.new_profile, remote::Kind::Text, |text| text_field(text).hint_text(t!("Name of new profile", "Naam van nieuw profiel")));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let add = ui.add(egui::Button::new(t!("Add profile", "Profiel toevoegen")).min_size(vec2(0.0, 40.0))).clicked();
@@ -2950,9 +2951,10 @@ fn text_field(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).margin(vec2(10.0, 8.0)).align(egui::Align2::LEFT_CENTER)
 }
 
-fn field(ui: &mut Ui, label: &str, text: &mut String, kind: remote::Kind) {
+fn field(ui: &mut Ui, name: &str, text: &mut String, kind: remote::Kind) {
     ui.add_space(8.0);
-    let label = ui.label(label);
+    let label = ui.label(name);
+    remote::name_field(ui.ctx(), name);
     ui.horizontal(|ui| {
         #[cfg(target_os = "android")]
         let width = ui.available_width() - 96.0;
