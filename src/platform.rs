@@ -156,6 +156,93 @@ mod android {
         result
     }
 
+    const PACKAGE: &str = "application/vnd.android.package-archive";
+
+    /// Has Android's own download service fetch the new version, and gives the address where its installer can read it.
+    /// That needs no code of our own in Java, which this app does not have.
+    pub fn fetch_update(url: &str) -> anyhow::Result<String> {
+        let id = java(|env, activity| {
+            let manager = downloads(env, activity)?;
+            let uri = uri(env, url)?;
+            let request = env.new_object("android/app/DownloadManager$Request", "(Landroid/net/Uri;)V", &[(&uri).into()])?;
+            for (setter, text) in [("setMimeType", PACKAGE), ("setTitle", crate::update::NAME)] {
+                let text = env.new_string(text)?;
+                let kind = if setter == "setTitle" { "(Ljava/lang/CharSequence;)Landroid/app/DownloadManager$Request;" } else { "(Ljava/lang/String;)Landroid/app/DownloadManager$Request;" };
+                env.call_method(&request, setter, kind, &[(&text).into()])?;
+            }
+            env.call_method(&manager, "enqueue", "(Landroid/app/DownloadManager$Request;)J", &[(&request).into()])?.j()
+        })?;
+        // The bits of DownloadManager.STATUS_*.
+        const DONE: i32 = 8;
+        const FAILED: i32 = 16;
+        for _ in 0..900 {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let status = java(|env, activity| {
+                let manager = downloads(env, activity)?;
+                let ids = env.new_long_array(1)?;
+                env.set_long_array_region(&ids, 0, &[id])?;
+                let query = env.new_object("android/app/DownloadManager$Query", "()V", &[])?;
+                env.call_method(&query, "setFilterById", "([J)Landroid/app/DownloadManager$Query;", &[(&ids).into()])?;
+                let rows = env.call_method(&manager, "query", "(Landroid/app/DownloadManager$Query;)Landroid/database/Cursor;", &[(&query).into()])?.l()?;
+                let status = if env.call_method(&rows, "moveToFirst", "()Z", &[])?.z()? {
+                    let name = env.new_string("status")?;
+                    let column = env.call_method(&rows, "getColumnIndex", "(Ljava/lang/String;)I", &[(&name).into()])?.i()?;
+                    env.call_method(&rows, "getInt", "(I)I", &[column.into()])?.i()?
+                } else {
+                    FAILED
+                };
+                env.call_method(&rows, "close", "()V", &[])?;
+                Ok(status)
+            })?;
+            match status {
+                DONE => {
+                    return Ok(java(|env, activity| {
+                        let manager = downloads(env, activity)?;
+                        let uri = env.call_method(&manager, "getUriForDownloadedFile", "(J)Landroid/net/Uri;", &[id.into()])?.l()?;
+                        let text: JString = env.call_method(&uri, "toString", "()Ljava/lang/String;", &[])?.l()?.into();
+                        Ok(env.get_string(&text)?.into())
+                    })?);
+                }
+                FAILED => break,
+                _ => {}
+            }
+        }
+        // Nothing of it stays behind.
+        let _ = java(|env, activity| {
+            let manager = downloads(env, activity)?;
+            let ids = env.new_long_array(1)?;
+            env.set_long_array_region(&ids, 0, &[id])?;
+            env.call_method(&manager, "remove", "([J)I", &[(&ids).into()])?.i()
+        });
+        anyhow::bail!(t!("The download failed. Try again later.", "Het downloaden is mislukt. Probeer het later opnieuw."))
+    }
+
+    fn downloads<'a>(env: &mut JNIEnv<'a>, activity: &JObject) -> jni::errors::Result<JObject<'a>> {
+        let name = env.new_string("download")?;
+        env.call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&name).into()])?.l()
+    }
+
+    fn uri<'a>(env: &mut JNIEnv<'a>, address: &str) -> jni::errors::Result<JObject<'a>> {
+        let address = env.new_string(address)?;
+        env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[(&address).into()])?.l()
+    }
+
+    /// Opens the installer of Android. It refuses a package that was not signed with our key.
+    pub fn install_update(file: &str) -> anyhow::Result<()> {
+        const MAY_READ: i32 = 1;
+        const NEW_TASK: i32 = 0x1000_0000;
+        java(|env, activity| {
+            let (action, kind) = (env.new_string("android.intent.action.VIEW")?, env.new_string(PACKAGE)?);
+            let uri = uri(env, file)?;
+            let intent = env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[(&action).into()])?;
+            env.call_method(&intent, "setDataAndType", "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;", &[(&uri).into(), (&kind).into()])?;
+            env.call_method(&intent, "addFlags", "(I)Landroid/content/Intent;", &[(MAY_READ | NEW_TASK).into()])?;
+            env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[(&intent).into()])?;
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     fn sdk(env: &mut JNIEnv) -> jni::errors::Result<i32> {
         env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()
     }
@@ -354,6 +441,17 @@ pub fn insets(_ctx: &eframe::egui::Context) -> eframe::egui::epaint::MarginF32 {
 
 #[cfg(not(target_os = "android"))]
 pub fn immersive(_on: bool) {}
+
+/// For Android; elsewhere the module `update` does all of it.
+#[cfg(not(target_os = "android"))]
+pub fn fetch_update(_url: &str) -> anyhow::Result<String> {
+    anyhow::bail!("Android only")
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn install_update(_file: &str) -> anyhow::Result<()> {
+    Ok(())
+}
 
 #[cfg(not(target_os = "android"))]
 pub fn match_rate(_fps: f32) {}

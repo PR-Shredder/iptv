@@ -137,6 +137,13 @@ fn tv_height(size: i64) -> f32 {
 /// Elsewhere the browser downloads an update, and the viewer installs it.
 const SELF_UPDATING: bool = cfg!(not(any(target_os = "android", target_os = "macos")));
 
+/// This many seconds to answer before a new version installs.
+const UPDATE_WAIT: u64 = 30;
+
+fn good_moment(now: i64, later: i64, plays: bool, records: bool) -> bool {
+    !plays && !records && now >= later
+}
+
 /// With the English and the Dutch name.
 const TABS: [(Tab, &str, &str, &str); 6] = [
     (Tab::Home, "For You", "Voor jou", icons::HOME),
@@ -253,6 +260,7 @@ enum Action {
     CheckUpdate,
     Update(Update),
     HideUpdate,
+    InstallReady,
     /// With a search text.
     Show(Kind, Filter, String),
     /// Record a programme of this channel.
@@ -280,6 +288,8 @@ enum UpdateState {
     Current,
     Available(Update),
     Installing,
+    /// Android: downloaded, and waiting for a good moment. With its address for the installer of Android.
+    Ready(Update, String),
     Failed(String),
 }
 
@@ -303,6 +313,7 @@ enum Message {
     Server { playlist: i64, result: Result<Option<Vec<server::Recording>>>, told: Option<Result<()>> },
     UpdateChecked(Result<Option<Update>>),
     UpdateInstalled(Result<()>),
+    UpdateFetched(Update, Result<String>),
     Details { key: String, result: Result<Info> },
     SoundDevices(Vec<(String, String)>),
     #[cfg_attr(target_os = "android", expect(dead_code))]
@@ -370,6 +381,14 @@ pub struct App {
     update: UpdateState,
     /// "Later" hides the bar until the next start; Beheer keeps showing the update.
     update_hidden: bool,
+    /// Not before this time, in seconds: the viewer postponed it.
+    update_later: i64,
+    /// Since when the question to install is on the screen.
+    update_asked: Option<Instant>,
+    update_checked: Instant,
+    update_by_browser: bool,
+    /// When the app last brought the list up to date by itself.
+    list_tried: Option<Instant>,
     remote: remote::Remote,
 }
 
@@ -435,11 +454,17 @@ impl App {
             notice: None,
             update: UpdateState::Checking,
             update_hidden: false,
+            update_later: 0,
+            update_asked: None,
+            update_checked: Instant::now(),
+            update_by_browser: false,
+            list_tried: None,
             remote: Default::default(),
         };
         app.reload()?;
         app.return_to_last_place()?;
         update::clean_up();
+        app.update_later = app.db.setting("update_later")?;
         app.check_update();
         app.refresh_old_guide();
         app.ask_server(None);
@@ -469,7 +494,9 @@ impl App {
         self.profile = self.profiles.iter().find(|p| p.id == profile).or(self.profiles.first()).map_or(0, |p| p.id);
         self.favorites = self.db.favorites(self.profile)?;
         self.watched = self.db.watched(self.profile)?;
-        self.auto_update = self.db.setting("auto_update")? != 0;
+        // On Android on from the start: there is no store that does it.
+        self.auto_update = if cfg!(target_os = "android") { self.db.setting("no_auto_update")? == 0 } else { self.db.setting("auto_update")? != 0 };
+        crate::vlc::HARDWARE.store(self.db.setting("no_video_chip")? == 0, Ordering::Relaxed);
         let [audio, subtitles] = player::LANGUAGES;
         self.player_settings = player::Settings {
             upscaling: self.db.setting("upscaling")?,
@@ -567,16 +594,89 @@ impl App {
 
     fn check_update(&mut self) {
         self.update = UpdateState::Checking;
+        self.update_checked = Instant::now();
         self.spawn(|| Message::UpdateChecked(update::check()));
     }
 
     fn install_update(&mut self, update: Update) {
-        if cfg!(any(target_os = "android", target_os = "macos")) {
-            // The browser downloads it; opening the APK or moving the new app is up to the user.
+        if cfg!(target_os = "android") && !self.update_by_browser {
+            self.update = UpdateState::Installing;
+            self.spawn(move || {
+                let result = platform::fetch_update(&update.url);
+                Message::UpdateFetched(update, result)
+            });
+        } else if cfg!(any(target_os = "android", target_os = "macos")) {
+            // The browser downloads it; moving the new app is up to the user.
             self.ctx.open_url(egui::OpenUrl::new_tab(update.url));
         } else {
             self.update = UpdateState::Installing;
             self.spawn(move || Message::UpdateInstalled(update::install(&update)));
+        }
+    }
+
+    /// Hands the new version to Android, which asks once more. If the viewer says no there, it waits for a day.
+    fn install_ready(&mut self) {
+        let UpdateState::Ready(_, file) = &self.update else { return };
+        let result = platform::install_update(file);
+        self.postpone_update(86_400);
+        self.check(result);
+    }
+
+    fn postpone_update(&mut self, seconds: i64) {
+        self.update_asked = None;
+        self.update_later = now() + seconds;
+        // Also when the app starts again.
+        let result = self.db.set_setting("update_later", self.update_later);
+        self.check(result);
+    }
+
+    /// Nothing plays, nothing records or soon will, and the viewer did not postpone it.
+    fn can_update(&self) -> bool {
+        let recording = self.planned.iter().any(|p| p.state == PlanState::Busy || (p.start..p.end).contains(&(now() + 15 * 60)) || (p.start > now() && p.start < now() + 15 * 60));
+        good_moment(now(), self.update_later, self.player.is_some(), recording) && self.add.is_none() && self.question.is_none() && self.notice.is_none()
+    }
+
+    /// Asks to install what is ready, and goes ahead when nobody answers.
+    fn ask_update(&mut self, ctx: &egui::Context) {
+        // A box stays on for weeks; looking once at the start is not enough there.
+        if cfg!(target_os = "android") && self.auto_update && self.player.is_none() && self.update_checked.elapsed().as_secs() > 6 * 3600 && matches!(self.update, UpdateState::Current | UpdateState::Failed(_)) {
+            self.check_update();
+        }
+        let UpdateState::Ready(update, _) = &self.update else { return };
+        if !self.auto_update || !self.can_update() {
+            self.update_asked = None;
+            return;
+        }
+        let waited = self.update_asked.get_or_insert_with(Instant::now).elapsed().as_secs();
+        let left = UPDATE_WAIT.saturating_sub(waited);
+        let text = tf!("Version {} is ready. It installs in {} seconds.", "Versie {} staat klaar. Over {} seconden wordt hij geïnstalleerd.", update.version, left);
+        let modal = egui::Modal::new(egui::Id::unique("new version")).frame(dialog_frame()).show(ctx, |ui| {
+            ui.set_width(440.0_f32.min(ctx.content_rect().width() - 60.0));
+            ui.heading(t!("New version", "Nieuwe versie"));
+            ui.label(text);
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                let install = primary_button(ui, t!("Install now", "Nu installeren"));
+                remote::start_here(&install);
+                let mut later = None;
+                for (label, seconds) in [(t!("In 4 hours", "Over 4 uur"), 4 * 3600), (t!("Tomorrow", "Morgen"), 86_400)] {
+                    if ui.add(egui::Button::new(label).fill(RAISED).min_size(vec2(0.0, 40.0))).clicked() {
+                        later = Some(seconds);
+                    }
+                }
+                (install.clicked(), later)
+            })
+            .inner
+        });
+        let (install, later) = modal.inner;
+        if let Some(seconds) = later {
+            self.postpone_update(seconds);
+        } else if modal.should_close() {
+            self.postpone_update(4 * 3600);
+        } else if install || left == 0 {
+            self.install_ready();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
 
@@ -608,7 +708,7 @@ impl App {
                     // Only right after the start, so nothing that plays is interrupted.
                     if let UpdateState::Available(update) = &self.update
                         && self.auto_update
-                        && SELF_UPDATING
+                        && (SELF_UPDATING || cfg!(target_os = "android"))
                         && self.player.is_none()
                         && !self.planned.iter().any(|p| p.state == PlanState::Busy)
                     {
@@ -617,6 +717,13 @@ impl App {
                 }
                 Message::SoundDevices(devices) => self.sound_devices = devices,
                 Message::UpdateInstalled(Ok(())) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Message::UpdateFetched(update, Ok(file)) => self.update = UpdateState::Ready(update, file),
+                // Without the download service of Android the browser can still do it.
+                Message::UpdateFetched(update, Err(error)) => {
+                    log::warn!("update: {error:#}");
+                    self.update_by_browser = true;
+                    self.update = UpdateState::Available(update);
+                }
                 Message::UpdateInstalled(Err(error)) => {
                     self.notice = Some((t!("Update failed", "Bijwerken mislukt").into(), error.to_string()));
                     self.update = UpdateState::Failed(error.to_string());
@@ -711,7 +818,11 @@ impl App {
             }
             Action::Ask(question) => self.question = Some(question),
             Action::CheckUpdate => self.check_update(),
-            Action::Update(update) => self.install_update(update),
+            Action::Update(update) => {
+                self.update_later = 0;
+                self.install_update(update);
+            }
+            Action::InstallReady => self.install_ready(),
             Action::HideUpdate => self.update_hidden = true,
             Action::Show(kind, filter, search) => {
                 self.lists[kind as usize] = ListState { filter, search, ..Default::default() };
@@ -2359,7 +2470,9 @@ impl App {
             UpdateState::Checking => t!("Looking for a new version…", "Zoeken naar een nieuwe versie…").into(),
             UpdateState::Current => t!("You have the latest version.", "Je hebt de nieuwste versie.").into(),
             UpdateState::Available(update) => tf!("Version {} is available.", "Versie {} is beschikbaar.", update.version),
+            UpdateState::Installing if cfg!(target_os = "android") => t!("Downloading the new version…", "Nieuwe versie ophalen…").into(),
             UpdateState::Installing => t!("Downloading the new version. The app restarts afterwards.", "Nieuwe versie downloaden. De app start daarna opnieuw.").into(),
+            UpdateState::Ready(update, _) => tf!("Version {} is ready to install.", "Versie {} staat klaar.", update.version),
             UpdateState::Failed(error) => error.clone(),
         };
         ui.label(RichText::new(format!("{} {}. {text}", update::NAME, update::VERSION)).color(MUTED));
@@ -2372,10 +2485,22 @@ impl App {
                     actions.push(Action::Update(update.clone()));
                 }
             }
+            UpdateState::Ready(..) => {
+                if primary_button(ui, t!("Install", "Installeren")).clicked() {
+                    actions.push(Action::InstallReady);
+                }
+            }
             UpdateState::Current | UpdateState::Failed(_) => {
                 if ui.add(egui::Button::new(t!("Check for updates", "Zoeken naar updates")).min_size(vec2(0.0, 40.0))).clicked() {
                     actions.push(Action::CheckUpdate);
                 }
+            }
+        }
+        if cfg!(target_os = "android") {
+            ui.add_space(8.0);
+            ui.label(RichText::new(t!("Get new versions by itself. It never asks while something plays, and you can always postpone.", "Nieuwe versies vanzelf ophalen. De vraag komt nooit tijdens het kijken, en uitstellen kan altijd.")).color(MUTED));
+            if let Some(on) = on_off(ui, self.auto_update) {
+                actions.push(Action::Switch("no_auto_update", !on));
             }
         }
         if SELF_UPDATING {
@@ -2453,6 +2578,7 @@ impl App {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.ask_update(ctx);
         if let Some((title, text)) = &self.notice {
             let modal = egui::Modal::new(egui::Id::unique("notice")).frame(dialog_frame()).show(ctx, |ui| {
                 ui.set_width(300.0);
@@ -3194,7 +3320,7 @@ fn apply_style(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AddForm, SIZES, Source, episode_title, new_playlist, tv_height};
+    use super::{good_moment, AddForm, PART, SIZES, Source, episode_columns, episode_title, parts, new_playlist, tv_height};
 
     /// At 100% a television looks as it always did, and every smaller size shows more.
     #[test]
@@ -3210,6 +3336,28 @@ mod tests {
         form.address = "http://tv.example:8080".into();
         let playlist = new_playlist(&form).unwrap();
         assert!(playlist.is_xtream && playlist.username.is_empty() && playlist.password.is_empty());
+    }
+
+    #[test]
+    fn a_long_season_comes_in_parts() {
+        assert_eq!(parts(0), [0..0]);
+        assert_eq!(parts(30), [0..30], "a few more stay together");
+        assert_eq!(parts(31), [0..24, 24..31]);
+        for episodes in 1..400 {
+            let parts = parts(episodes);
+            assert!(parts.iter().enumerate().all(|(i, p)| p.start == i * PART && !p.is_empty()), "{episodes}");
+            assert_eq!(parts.iter().map(|p| p.len()).sum::<usize>(), episodes);
+            // Where the viewer was is in the part that opens, which is the last one for the rest.
+            assert!((0..episodes).all(|e| parts[(e / PART).min(parts.len() - 1)].contains(&e)));
+        }
+        assert_eq!([300.0, 360.0, 880.0, 1160.0].map(episode_columns), [1, 2, 4, 6]);
+    }
+
+    #[test]
+    fn never_updates_while_watching_or_recording() {
+        assert!(good_moment(100, 0, false, false) && good_moment(100, 100, false, false));
+        assert!(!good_moment(100, 101, false, false), "postponed");
+        assert!(!good_moment(100, 0, true, false) && !good_moment(100, 0, false, true));
     }
 
     #[test]
