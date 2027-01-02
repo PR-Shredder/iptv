@@ -291,6 +291,7 @@ pub fn text_field(ui: &mut Ui, size: impl Into<Vec2>, text: &mut String, kind: K
     }
     let key = ui.next_auto_id();
     let ctx = ui.ctx().clone();
+    let name = ctx.data_mut(|d| d.remove_temp::<String>(Id::unique("field name"))).unwrap_or_default();
     let typing = notes(&ctx).typing == Some(key);
     let own = platform::tv();
     let changed = own && keyboard::take(&ctx, key, text);
@@ -305,7 +306,7 @@ pub fn text_field(ui: &mut Ui, size: impl Into<Vec2>, text: &mut String, kind: K
             keyboard::is_for(&opener);
         } else if opener.clicked() {
             if own {
-                keyboard::open(&ctx, key, text, kind);
+                keyboard::open(&ctx, key, name, text, kind);
             }
             note(&ctx, |n| n.typing = Some(key));
             ctx.request_repaint();
@@ -322,6 +323,13 @@ pub fn text_field(ui: &mut Ui, size: impl Into<Vec2>, text: &mut String, kind: K
         response.request_focus();
     }
     response
+}
+
+/// What the next text field is for. The keyboard shows it, because it covers the field itself.
+pub fn name_field(ctx: &Context, name: &str) {
+    if active() {
+        ctx.data_mut(|d| d.insert_temp(Id::unique("field name"), name.to_owned()));
+    }
 }
 
 /// What is typed in a field, for the right keys.
@@ -412,6 +420,83 @@ mod tests {
             ("row star", Up, "b2"),
         ] {
             assert_eq!(go(from, way), to, "{from} {way:?}");
+        }
+    }
+
+    /// A television without a screen: every button press is a pass, as in the app.
+    struct Couch {
+        ctx: Context,
+        remote: Remote,
+        text: String,
+        pressed: Vec<&'static str>,
+    }
+
+    impl Couch {
+        fn pass(&mut self, place: &str, key: Option<Key>) {
+            let events = key.into_iter().flat_map(|key| [true, false].map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE })).collect();
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(960.0, 540.0))), events, ..Default::default() };
+            let (remote, text, pressed) = (&mut self.remote, &mut self.text, &mut self.pressed);
+            let mut output = self.ctx.run_ui(input, |ui| {
+                let ctx = ui.ctx().clone();
+                remote.steer(&ctx, place, true);
+                pressed.clear();
+                let mut row = |ui: &mut Ui, names: &[&'static str]| {
+                    ui.horizontal(|ui| {
+                        for name in names {
+                            let response = ui.push_id((place, name), |ui| ui.add_sized([140.0, 40.0], egui::Button::new(*name))).inner;
+                            if *name == "play" {
+                                start_here(&response);
+                            }
+                            if response.clicked() {
+                                pressed.push(name);
+                            }
+                        }
+                    });
+                };
+                row(ui, &["home", "films", "live"]);
+                if place == "form" {
+                    name_field(&ctx, "Server");
+                    text_field(ui, [400.0, 40.0], text, Kind::Address, |t| egui::TextEdit::singleline(t));
+                }
+                row(ui, &["play", "info"]);
+                show_keyboard(&ctx);
+                show(&ctx);
+            });
+            output.textures_delta.clear();
+        }
+
+        /// What is chosen after these presses, each followed by a moment without any.
+        fn press(&mut self, place: &str, keys: &[Key]) -> Option<Id> {
+            for key in keys {
+                self.pass(place, Some(*key));
+                self.pass(place, None);
+            }
+            self.ctx.memory(|m| m.focused())
+        }
+    }
+
+    #[test]
+    fn a_viewer_never_loses_the_choice() {
+        SEEN.store(true, Ordering::Relaxed);
+        let mut couch = Couch { ctx: Context::default(), remote: Remote::default(), text: String::new(), pressed: vec![] };
+        (0..4).for_each(|_| couch.pass("start", None));
+        let play = couch.press("start", &[]).expect("begins somewhere");
+        couch.pass("start", Some(Key::Enter));
+        assert_eq!(couch.pressed, ["play"], "begins at the button that matters, not at the first one");
+        let info = couch.press("start", &[Key::ArrowRight]).unwrap();
+        assert_ne!(info, play);
+        assert_eq!(couch.press("start", &[Key::ArrowRight, Key::ArrowDown]), Some(info), "nothing there: the choice stays");
+        assert_ne!(couch.press("start", &[Key::ArrowUp]), Some(info));
+        assert_eq!(couch.press("start", &[Key::ArrowDown]), Some(info));
+        // Another screen begins at its own place, and coming back gives the old one.
+        (0..4).for_each(|_| couch.pass("other", None));
+        assert!(couch.press("other", &[Key::ArrowLeft]).is_some());
+        (0..4).for_each(|_| couch.pass("start", None));
+        assert_eq!(couch.press("start", &[]), Some(info));
+        // Whatever is pressed, in whatever order, something is chosen.
+        for i in 0..200_usize {
+            let key = [Key::ArrowLeft, Key::ArrowUp, Key::ArrowRight, Key::ArrowDown][(i * i + i / 3) % 4];
+            assert!(couch.press("start", &[key]).is_some(), "after press {i}");
         }
     }
 }

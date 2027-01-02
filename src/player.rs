@@ -3,9 +3,9 @@
 use crate::app::{ACCENT, BADGE, FULL, bar, fade, glass_tint, glyph_font, icons, line, primary_button, semibold, text_job, time_of};
 use crate::db::{Item, Kind, Program, now};
 use crate::intro::{self, Finder};
-use crate::loaded::Loaded;
+use crate::loaded::{Health, Loaded};
 use crate::{enhance, glass, platform, remote, upscale, window, yuv};
-use crate::vlc::{Player, State, Stats, Tracks, Vlc};
+use crate::vlc::{HARDWARE, Player, State, Stats, Tracks, Vlc};
 use eframe::egui::epaint::RectShape;
 use eframe::egui::{self, Align2, Color32, FontId, Key, Rect, RichText, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use std::path::{Path, PathBuf};
@@ -33,6 +33,8 @@ pub struct PlayerScreen {
     taps: Taps,
     saved: Instant,
     has_played: bool,
+    /// VLC also counts time when it only jumped to where the viewer was; this is about what was on the screen.
+    had_picture: bool,
     paused: bool,
     suspended: bool,
     /// Tracks the viewer chose; kept when the stream starts again.
@@ -137,6 +139,23 @@ fn step(held: u32, length: i64) -> i64 {
     (5_000 * times).min((length / 150).max(5_000))
 }
 
+/// The place of the buffer in the information bar.
+const BUFFER: usize = 6;
+
+fn health_color(health: Health) -> Color32 {
+    match health {
+        Health::Ample => Color32::from_rgb(0x6F, 0xDC, 0x8C),
+        Health::Tight => Color32::from_rgb(0xFF, 0xB3, 0x40),
+        Health::Empty => BADGE,
+    }
+}
+
+/// VLC shows a picture again when the next one takes longer than 80 ms. Below 12.5 pictures per second those repeats
+/// would count as pictures, and as missed when the screen passes them over.
+fn without_repeats(rates: [f32; 2], fps: f32) -> [f32; 2] {
+    if fps > 0.0 && fps < 12.5 { rates.map(|r| r.min(fps)) } else { rates }
+}
+
 pub enum Outcome {
     /// The viewer leaves the large picture.
     Close,
@@ -177,6 +196,7 @@ impl PlayerScreen {
             taps: Taps::default(),
             saved: now,
             has_played: false,
+            had_picture: false,
             paused: false,
             suspended: false,
             chosen: [None; 2],
@@ -528,7 +548,17 @@ impl PlayerScreen {
         self.progress().map(|(position, length)| Outcome::Save(position, length))
     }
 
+    /// A film or episode of which there never was a picture.
+    pub fn never_started(&self) -> bool {
+        self.error.is_some() && !self.had_picture && !self.is_live()
+    }
+
+    pub fn explain(&mut self, message: &str) {
+        self.error = Some(message.to_owned());
+    }
+
     fn fail(&mut self, message: &str) {
+        self.had_picture |= self.player.as_ref().is_some_and(|p| p.stats().made > 0);
         self.recording = None;
         self.player = None;
         self.error = Some(message.to_owned());
@@ -628,7 +658,7 @@ impl PlayerScreen {
         let now = &self.measured.0;
         let rate = |now: i64, old: i64| (now - old).max(0) as f32 / seconds;
         // What VLC had ready or threw away because it was late, and what of that reached the screen.
-        self.rates = [rate(now.made + now.late, old.made + old.late), rate(now.drawn, old.drawn)];
+        self.rates = without_repeats([rate(now.made + now.late, old.made + old.late), rate(now.drawn, old.drawn)], now.fps);
         // The first seconds something is always passed over, while it starts.
         self.seconds += 1;
         if self.seconds > 3 && state_plays(player) && self.rates[0] - self.rates[1] > 1.5 {
@@ -656,14 +686,26 @@ impl PlayerScreen {
             tf!("{} Mbit/s", "{} Mbit/s", format!("{:.1}", s.bitrate)),
             s.audio.clone(),
             tf!("waited {}x", "gewacht {}x", self.waits),
-            if self.loaded.ahead() > 0 { tf!("buffer {} s", "buffer {} s", self.loaded.ahead() / 1000) } else { String::new() },
+            // Only for films and episodes: of a channel VLC does not tell how much is ready.
+            if self.has_played && !self.is_live() { tf!("buffer ±{} s", "buffer ±{} s", self.loaded.ahead() / 1000) } else { String::new() },
             tf!("errors {}", "fouten {}", s.broken + s.lost_sound),
             platform::refresh_rate().map_or(String::new(), |hz| tf!("screen {} Hz", "scherm {} Hz", hz.round())),
+            // Who takes the pictures out of the stream.
+            if !cfg!(target_os = "android") { String::new() } else if HARDWARE.load(Ordering::Relaxed) { t!("video chip", "videochip").into() } else { "processor".into() },
             format!("{:.1} ms {}", s.upload, if player.is_planar() { "YUV" } else { "RGBA" }),
         ];
-        let text = text.into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("   |   ");
         let bad = state_plays(player) && came > 5.0 && shown < came * 0.93;
-        let galley = ui.painter().layout(text, FontId::proportional(13.0), if bad { BADGE } else { Color32::from_gray(225) }, area.width() - 24.0);
+        let color = if bad { BADGE } else { Color32::from_gray(225) };
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = area.width() - 24.0;
+        let mut add = |text: &str, color| job.append(text, 0.0, egui::TextFormat::simple(FontId::proportional(13.0), color));
+        for (i, text) in text.iter().enumerate().filter(|(_, t)| !t.trim().is_empty()) {
+            if i > 0 {
+                add("   |   ", color);
+            }
+            add(text, if i == BUFFER { health_color(self.loaded.health(self.length - self.position)) } else { color });
+        }
+        let galley = ui.painter().layout_job(job);
         let bar = Rect::from_min_size(pos2(area.left(), area.top() + below), vec2(area.width(), galley.size().y + 10.0));
         ui.painter().rect_filled(bar, 0.0, Color32::from_rgba_unmultiplied(60, 60, 64, 205));
         ui.painter().galley(pos2(bar.center().x - galley.size().x / 2.0, bar.top() + 5.0), galley, Color32::WHITE);
@@ -1385,6 +1427,15 @@ mod tests {
         assert!((0..60).map(|held| super::step(held, two_hours)).is_sorted());
         assert_eq!(super::step(100, two_hours), 48_000);
         assert_eq!(super::step(100, 300_000), 5_000);
+    }
+
+    #[test]
+    fn repeated_pictures_are_not_missed_pictures() {
+        assert_eq!(super::without_repeats([20.0, 12.0], 10.0), [10.0, 10.0], "shown twice, and some of those passed over");
+        assert_eq!(super::without_repeats([20.0, 6.0], 10.0), [10.0, 6.0], "really missed");
+        assert_eq!(super::without_repeats([24.0, 20.0], 24.0), [24.0, 20.0]);
+        assert_eq!(super::without_repeats([50.0, 40.0], 25.0), [50.0, 40.0], "fields made into pictures");
+        assert_eq!(super::without_repeats([20.0, 12.0], 0.0), [20.0, 12.0], "not known");
     }
 
     #[test]

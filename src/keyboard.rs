@@ -16,6 +16,8 @@ struct Board {
     field: Option<Id>,
     /// Back to this one afterwards.
     opener: Option<Id>,
+    /// What the field is for.
+    name: String,
     text: String,
     kind: Kind,
     changed: bool,
@@ -67,8 +69,8 @@ fn with<T>(ctx: &Context, work: impl FnOnce(&mut Board) -> T) -> T {
     ctx.data_mut(|d| work(d.get_temp_mut_or_default(Id::unique("keyboard"))))
 }
 
-pub fn open(ctx: &Context, field: Id, text: &str, kind: Kind) {
-    with(ctx, |b| *b = Board { field: Some(field), text: text.to_owned(), kind, alive: true, ..Default::default() });
+pub fn open(ctx: &Context, field: Id, name: String, text: &str, kind: Kind) {
+    with(ctx, |b| *b = Board { field: Some(field), name, text: text.to_owned(), kind, alive: true, ..Default::default() });
 }
 
 /// Brings what was typed to its field. True when that is something new.
@@ -135,7 +137,8 @@ pub fn show(ctx: &Context) -> bool {
     let beside = board.place.take();
     board.beside = beside.is_some();
     let rows = 5.0 + if board.kind == Kind::Address { 1.0 } else { 0.0 };
-    let line = if beside.is_none() { 52.0 } else { 0.0 };
+    let name = if beside.is_none() && !board.name.is_empty() { 26.0 } else { 0.0 };
+    let line = if beside.is_none() { name + 52.0 } else { 0.0 };
     let height = PAD * 2.0 + line + rows * (ROW + GAP) - GAP;
     let rect = beside.map_or_else(
         || Rect::from_center_size(pos2(screen.center().x, screen.bottom() - 18.0 - height / 2.0), vec2(680.0_f32.min(screen.width() - 24.0), height)),
@@ -144,8 +147,11 @@ pub fn show(ctx: &Context) -> bool {
     egui::Area::new(layer()).order(Order::Foreground).fixed_pos(rect.min).constrain(false).show(ctx, |ui| {
         ui.painter().rect_filled(rect, 20.0, Color32::from_rgb(0x1E, 0x1E, 0x21));
         let inner = rect.shrink(PAD);
+        if name > 0.0 {
+            ui.painter().text(inner.min + vec2(2.0, 8.0), Align2::LEFT_CENTER, &board.name, FontId::new(15.0, semibold()), Color32::from_gray(200));
+        }
         if line > 0.0 {
-            typed(ui, inner.with_max_y(inner.top() + line - 12.0), &board);
+            typed(ui, Rect::from_min_max(inner.min + vec2(0.0, name), pos2(inner.right(), inner.top() + line - 12.0)), &board);
         }
         for press in keys(ui, inner.with_min_y(inner.top() + line), &board) {
             done |= board.press(press);

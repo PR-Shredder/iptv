@@ -1,6 +1,6 @@
 //! De interface: lijsten, gids, details en beheer.
 
-use crate::db::{Db, Filter, Item, Kind, PlanState, Planned, Playlist, Profile, Program, Query, Watched, now};
+use crate::db::{Db, Filter, Item, Kind, Order, PlanState, Planned, Playlist, Profile, Program, Query, Watched, now};
 use crate::player::{self, Outcome, PlayerScreen, clock};
 use crate::recording::{self, Recording};
 use crate::schedule;
@@ -16,7 +16,9 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Instant;
 
 pub const ACCENT: Color32 = Color32::from_rgb(0xFF, 0x3B, 0x30);
 /// Dark enough for small white letters.
@@ -135,6 +137,13 @@ fn tv_height(size: i64) -> f32 {
 /// Elsewhere the browser downloads an update, and the viewer installs it.
 const SELF_UPDATING: bool = cfg!(not(any(target_os = "android", target_os = "macos")));
 
+/// This many seconds to answer before a new version installs.
+const UPDATE_WAIT: u64 = 30;
+
+fn good_moment(now: i64, later: i64, plays: bool, records: bool) -> bool {
+    !plays && !records && now >= later
+}
+
 /// With the English and the Dutch name.
 const TABS: [(Tab, &str, &str, &str); 6] = [
     (Tab::Home, "For You", "Voor jou", icons::HOME),
@@ -180,6 +189,8 @@ struct ListState {
     group: Option<String>,
     language: Option<String>,
     filter: Filter,
+    /// Of the favorites.
+    order: Order,
     groups: Vec<String>,
     languages: Vec<String>,
     items: Vec<Item>,
@@ -208,6 +219,8 @@ struct Detail {
     info: Info,
     resume: i64,
     season: usize,
+    /// Which part of a long season is shown, see `PART`.
+    part: usize,
     /// Show the episode to continue with, also when its season has many.
     jump: Cell<bool>,
     busy: bool,
@@ -247,6 +260,7 @@ enum Action {
     CheckUpdate,
     Update(Update),
     HideUpdate,
+    InstallReady,
     /// With a search text.
     Show(Kind, Filter, String),
     /// Record a programme of this channel.
@@ -274,6 +288,8 @@ enum UpdateState {
     Current,
     Available(Update),
     Installing,
+    /// Android: downloaded, and waiting for a good moment. With its address for the installer of Android.
+    Ready(Update, String),
     Failed(String),
 }
 
@@ -291,12 +307,15 @@ enum Question {
 enum Message {
     Imported { playlist: Playlist, is_new: bool, result: Result<(usize, Result<usize>)> },
     GuideRefreshed,
+    /// The list was brought up to date without the viewer asking.
+    ListRefreshed(Result<Playlist>),
     /// A planned recording started or ended.
     PlanChanged,
     /// What is recorded on the server of this playlist, and what there is to tell after something was asked.
     Server { playlist: i64, result: Result<Option<Vec<server::Recording>>>, told: Option<Result<()>> },
     UpdateChecked(Result<Option<Update>>),
     UpdateInstalled(Result<()>),
+    UpdateFetched(Update, Result<String>),
     Details { key: String, result: Result<Info> },
     SoundDevices(Vec<(String, String)>),
     #[cfg_attr(target_os = "android", expect(dead_code))]
@@ -331,8 +350,11 @@ pub struct App {
     detail: Option<Detail>,
     add: Option<AddForm>,
     player: Option<PlayerScreen>,
+    /// The title or channel that plays, for the order of the favorites.
+    watching: Option<(String, Instant)>,
     /// The player sits next to the channel list, or in a corner of any other screen, instead of filling the window.
     docked: bool,
+    detail_scrolled: Cell<bool>,
     /// The remote goes to the close button of the small picture once.
     to_corner: bool,
     /// The episodes of the series that is playing.
@@ -361,6 +383,14 @@ pub struct App {
     update: UpdateState,
     /// "Later" hides the bar until the next start; Beheer keeps showing the update.
     update_hidden: bool,
+    /// Not before this time, in seconds: the viewer postponed it.
+    update_later: i64,
+    /// Since when the question to install is on the screen.
+    update_asked: Option<Instant>,
+    update_checked: Instant,
+    update_by_browser: bool,
+    /// When the app last brought the list up to date by itself.
+    list_tried: Option<Instant>,
     remote: remote::Remote,
 }
 
@@ -403,7 +433,9 @@ impl App {
             detail: None,
             add: None,
             player: None,
+            watching: None,
             docked: false,
+            detail_scrolled: Cell::new(false),
             to_corner: false,
             episodes: vec![],
             watched: HashMap::new(),
@@ -424,11 +456,17 @@ impl App {
             notice: None,
             update: UpdateState::Checking,
             update_hidden: false,
+            update_later: 0,
+            update_asked: None,
+            update_checked: Instant::now(),
+            update_by_browser: false,
+            list_tried: None,
             remote: Default::default(),
         };
         app.reload()?;
         app.return_to_last_place()?;
         update::clean_up();
+        app.update_later = app.db.setting("update_later")?;
         app.check_update();
         app.refresh_old_guide();
         app.ask_server(None);
@@ -458,7 +496,9 @@ impl App {
         self.profile = self.profiles.iter().find(|p| p.id == profile).or(self.profiles.first()).map_or(0, |p| p.id);
         self.favorites = self.db.favorites(self.profile)?;
         self.watched = self.db.watched(self.profile)?;
-        self.auto_update = self.db.setting("auto_update")? != 0;
+        // On Android on from the start: there is no store that does it.
+        self.auto_update = if cfg!(target_os = "android") { self.db.setting("no_auto_update")? == 0 } else { self.db.setting("auto_update")? != 0 };
+        crate::vlc::HARDWARE.store(self.db.setting("no_video_chip")? == 0, Ordering::Relaxed);
         let [audio, subtitles] = player::LANGUAGES;
         self.player_settings = player::Settings {
             upscaling: self.db.setting("upscaling")?,
@@ -517,6 +557,33 @@ impl App {
         }
     }
 
+    /// The server gives films other numbers now and then; an old list then asks for what is no longer there. So the list is
+    /// never older than a day, and a film that does not start brings it up to date at once.
+    fn refresh_old_list(&mut self) {
+        let failed = self.player.as_ref().is_some_and(PlayerScreen::never_started);
+        let (age, pause) = if failed { (10 * 60, 10 * 60) } else { (24 * 3600, 3600) };
+        if self.busy.is_some() || (self.player.is_some() && !failed) || self.list_tried.is_some_and(|t| t.elapsed().as_secs() < pause) {
+            return;
+        }
+        let Some(mut playlist) = self.playlist.clone().filter(|p| p.refreshed < now() - age && !import::is_file(&p.source)) else { return };
+        self.list_tried = Some(Instant::now());
+        if let (true, Some(player)) = (failed, &mut self.player) {
+            player.explain(t!("This film can't be played. Your list is being refreshed, then the app tries again.", "Deze film start niet. Je lijst wordt bijgewerkt, daarna probeert de app het opnieuw."));
+        }
+        let path = self.db_path.clone();
+        self.spawn(move || Message::ListRefreshed(Db::open(&path).and_then(|mut db| import::import_playlist(&mut db, &mut playlist)).map(|_| playlist)));
+    }
+
+    /// The film that did not start, with the address it has now.
+    fn try_film_again(&mut self) {
+        let Some(old) = self.player.as_ref().filter(|p| p.never_started() && p.item().kind == Kind::Movie).map(|p| p.item().clone()) else { return };
+        let Some(playlist) = self.playlist.as_ref().map(|p| p.id) else { return };
+        let found = self.db.find(&Query { playlist, profile: self.profile, kind: old.kind, search: &old.name, group: None, language: None, filter: Filter::All, order: Order::default() }, 0, 50);
+        if let Some(new) = self.check(found).into_iter().find(|i| i.name == old.name && i.url != old.url) {
+            self.play(new, None, false);
+        }
+    }
+
     fn refresh_old_guide(&self) {
         let Some(playlist) = self.playlist.clone().filter(|p| p.epg_url.is_some() && p.epg_refreshed < now() - 12 * 3600) else { return };
         let path = self.db_path.clone();
@@ -556,16 +623,89 @@ impl App {
 
     fn check_update(&mut self) {
         self.update = UpdateState::Checking;
+        self.update_checked = Instant::now();
         self.spawn(|| Message::UpdateChecked(update::check()));
     }
 
     fn install_update(&mut self, update: Update) {
-        if cfg!(any(target_os = "android", target_os = "macos")) {
-            // The browser downloads it; opening the APK or moving the new app is up to the user.
+        if cfg!(target_os = "android") && !self.update_by_browser {
+            self.update = UpdateState::Installing;
+            self.spawn(move || {
+                let result = platform::fetch_update(&update.url);
+                Message::UpdateFetched(update, result)
+            });
+        } else if cfg!(any(target_os = "android", target_os = "macos")) {
+            // The browser downloads it; moving the new app is up to the user.
             self.ctx.open_url(egui::OpenUrl::new_tab(update.url));
         } else {
             self.update = UpdateState::Installing;
             self.spawn(move || Message::UpdateInstalled(update::install(&update)));
+        }
+    }
+
+    /// Hands the new version to Android, which asks once more. If the viewer says no there, it waits for a day.
+    fn install_ready(&mut self) {
+        let UpdateState::Ready(_, file) = &self.update else { return };
+        let result = platform::install_update(file);
+        self.postpone_update(86_400);
+        self.check(result);
+    }
+
+    fn postpone_update(&mut self, seconds: i64) {
+        self.update_asked = None;
+        self.update_later = now() + seconds;
+        // Also when the app starts again.
+        let result = self.db.set_setting("update_later", self.update_later);
+        self.check(result);
+    }
+
+    /// Nothing plays, nothing records or soon will, and the viewer did not postpone it.
+    fn can_update(&self) -> bool {
+        let recording = self.planned.iter().any(|p| p.state == PlanState::Busy || (p.start..p.end).contains(&(now() + 15 * 60)) || (p.start > now() && p.start < now() + 15 * 60));
+        good_moment(now(), self.update_later, self.player.is_some(), recording) && self.add.is_none() && self.question.is_none() && self.notice.is_none()
+    }
+
+    /// Asks to install what is ready, and goes ahead when nobody answers.
+    fn ask_update(&mut self, ctx: &egui::Context) {
+        // A box stays on for weeks; looking once at the start is not enough there.
+        if cfg!(target_os = "android") && self.auto_update && self.player.is_none() && self.update_checked.elapsed().as_secs() > 6 * 3600 && matches!(self.update, UpdateState::Current | UpdateState::Failed(_)) {
+            self.check_update();
+        }
+        let UpdateState::Ready(update, _) = &self.update else { return };
+        if !self.auto_update || !self.can_update() {
+            self.update_asked = None;
+            return;
+        }
+        let waited = self.update_asked.get_or_insert_with(Instant::now).elapsed().as_secs();
+        let left = UPDATE_WAIT.saturating_sub(waited);
+        let text = tf!("Version {} is ready. It installs in {} seconds.", "Versie {} staat klaar. Over {} seconden wordt hij geïnstalleerd.", update.version, left);
+        let modal = egui::Modal::new(egui::Id::unique("new version")).frame(dialog_frame()).show(ctx, |ui| {
+            ui.set_width(440.0_f32.min(ctx.content_rect().width() - 60.0));
+            ui.heading(t!("New version", "Nieuwe versie"));
+            ui.label(text);
+            ui.add_space(12.0);
+            ui.horizontal_wrapped(|ui| {
+                let install = primary_button(ui, t!("Install now", "Nu installeren"));
+                remote::start_here(&install);
+                let mut later = None;
+                for (label, seconds) in [(t!("In 4 hours", "Over 4 uur"), 4 * 3600), (t!("Tomorrow", "Morgen"), 86_400)] {
+                    if ui.add(egui::Button::new(label).fill(RAISED).min_size(vec2(0.0, 40.0))).clicked() {
+                        later = Some(seconds);
+                    }
+                }
+                (install.clicked(), later)
+            })
+            .inner
+        });
+        let (install, later) = modal.inner;
+        if let Some(seconds) = later {
+            self.postpone_update(seconds);
+        } else if modal.should_close() {
+            self.postpone_update(4 * 3600);
+        } else if install || left == 0 {
+            self.install_ready();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
     }
 
@@ -576,6 +716,14 @@ impl App {
                     let result = self.reload();
                     self.check(result);
                 }
+                Message::ListRefreshed(Ok(_)) => {
+                    let result = self.reload();
+                    self.check(result);
+                    self.home.hero = None;
+                    self.try_film_again();
+                }
+                // Offline for a moment: the stored list stays, and the next try comes by itself.
+                Message::ListRefreshed(Err(error)) => log::warn!("list: {error:#}"),
                 Message::PlanChanged => self.find_recordings(),
                 Message::Server { playlist, result, told } if self.playlist.as_ref().is_some_and(|p| p.id == playlist) => {
                     match result {
@@ -597,7 +745,7 @@ impl App {
                     // Only right after the start, so nothing that plays is interrupted.
                     if let UpdateState::Available(update) = &self.update
                         && self.auto_update
-                        && SELF_UPDATING
+                        && (SELF_UPDATING || cfg!(target_os = "android"))
                         && self.player.is_none()
                         && !self.planned.iter().any(|p| p.state == PlanState::Busy)
                     {
@@ -606,6 +754,13 @@ impl App {
                 }
                 Message::SoundDevices(devices) => self.sound_devices = devices,
                 Message::UpdateInstalled(Ok(())) => self.ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                Message::UpdateFetched(update, Ok(file)) => self.update = UpdateState::Ready(update, file),
+                // Without the download service of Android the browser can still do it.
+                Message::UpdateFetched(update, Err(error)) => {
+                    log::warn!("update: {error:#}");
+                    self.update_by_browser = true;
+                    self.update = UpdateState::Available(update);
+                }
                 Message::UpdateInstalled(Err(error)) => {
                     self.notice = Some((t!("Update failed", "Bijwerken mislukt").into(), error.to_string()));
                     self.update = UpdateState::Failed(error.to_string());
@@ -700,7 +855,11 @@ impl App {
             }
             Action::Ask(question) => self.question = Some(question),
             Action::CheckUpdate => self.check_update(),
-            Action::Update(update) => self.install_update(update),
+            Action::Update(update) => {
+                self.update_later = 0;
+                self.install_update(update);
+            }
+            Action::InstallReady => self.install_ready(),
             Action::HideUpdate => self.update_hidden = true,
             Action::Show(kind, filter, search) => {
                 self.lists[kind as usize] = ListState { filter, search, ..Default::default() };
@@ -793,14 +952,14 @@ impl App {
             let item = item.clone();
             self.spawn(move || Message::Details { result: xtream::info(&playlist, &item), key: item.key });
         }
-        Detail { item, info: Info::default(), resume, season: 0, jump: Cell::new(false), busy, error: None }
+        Detail { item, info: Info::default(), resume, season: 0, part: 0, jump: Cell::new(false), busy, error: None }
     }
 
     fn rows(&self, wanted: &[(&'static str, Kind, Filter)], search: &str) -> Result<Vec<Row>> {
         let Some(playlist) = &self.playlist else { return Ok(vec![]) };
         let mut rows = vec![];
         for &(title, kind, filter) in wanted {
-            let items = self.db.find(&Query { playlist: playlist.id, profile: self.profile, kind, search, group: None, language: None, filter }, 0, ROW)?;
+            let items = self.db.find(&Query { playlist: playlist.id, profile: self.profile, kind, search, group: None, language: None, filter, order: Order::default() }, 0, ROW)?;
             if !items.is_empty() {
                 rows.push(Row { title, kind, filter, items });
             }
@@ -818,8 +977,10 @@ impl App {
         let Some(detail) = &self.detail else { return };
         let Some(group) = self.next_up(&detail.info).map(|e| &e.group) else { return };
         let season = seasons(&detail.info).iter().position(|s| s == group).unwrap_or(0);
+        let next = self.next_up(&detail.info).map(|e| &e.key);
+        let part = detail.info.episodes.iter().filter(|e| e.group == *group).position(|e| Some(&e.key) == next).unwrap_or(0) / PART;
         if let Some(detail) = &mut self.detail {
-            detail.season = season;
+            (detail.season, detail.part) = (season, part);
             detail.jump.set(true);
         }
     }
@@ -1002,6 +1163,7 @@ impl App {
         // First, because closing the old player lets the screen sleep again.
         self.end_player();
         let Some(vlc) = &self.vlc else { return };
+        self.watching = Some((parent.as_ref().unwrap_or(&item).key.clone(), Instant::now()));
         self.player = Some(PlayerScreen::new(item, parent, start, self.player_settings.clone(), has_next, intro, vlc, &self.ctx));
     }
 
@@ -1022,7 +1184,22 @@ impl App {
         self.home.loaded = 0;
     }
 
+    /// What is watched longer counts for more in the order of the favorites. Passing by does not count.
+    fn learn_taste(&mut self) {
+        let Some((key, since)) = self.watching.take() else { return };
+        let minutes = since.elapsed().as_secs_f64() / 60.0;
+        if minutes >= 1.0 {
+            let result = self.db.watched_for(self.profile, &key, minutes, now());
+            self.check(result);
+            for list in self.lists.iter_mut().filter(|l| l.filter == Filter::Favorites) {
+                list.loaded = 0;
+            }
+            self.home.loaded = 0;
+        }
+    }
+
     fn end_player(&mut self) {
+        self.learn_taste();
         if self.player.take().is_some_and(|p| p.recording().is_some()) {
             self.notice = Some((t!("Recording saved", "Opname bewaard").into(), t!("You left the channel, so the recording has stopped. Watch it in Replay.", "Je verliet de zender, dus de opname is gestopt. Bekijk hem bij Kijk terug.").into()));
         }
@@ -1319,6 +1496,16 @@ impl App {
                 for item in &row.items {
                     if row.kind == Kind::Live { self.channel_tile(ui, size, item, actions) } else { _ = self.poster(ui, size, item, actions) }
                 }
+                // At the end there is more: with a remote the button at the top is far away by then.
+                if row.items.len() >= ROW {
+                    let (rect, response) = clickable(ui, size, t!("All", "Alles"));
+                    let card = if row.kind == Kind::Live { rect.shrink(6.0) } else { Rect::from_min_size(rect.min + Vec2::splat(6.0), vec2(size.x - 12.0, (size.x - 12.0) * 1.5)) };
+                    panel(ui, card, 12.0, if response.hovered() || response.has_focus() { RAISED } else { SURFACE });
+                    ui.painter().text(card.center(), egui::Align2::CENTER_CENTER, t!("All", "Alles"), FontId::new(18.0, semibold()), TEXT);
+                    if response.clicked() {
+                        actions.push(Action::Show(row.kind, row.filter, search.to_owned()));
+                    }
+                }
                 ui.add_space(margin);
             });
             remote::follow(ui, remote::CARD);
@@ -1393,13 +1580,14 @@ impl App {
                 if list.language.as_ref().is_some_and(|l| !list.languages.contains(l)) {
                     list.language = None;
                 }
-                list.groups = self.db.groups(playlist, kind, list.language.as_deref())?;
+                // Of the favorites only the categories that have some.
+                list.groups = if list.filter == Filter::Favorites { self.db.favorite_groups(playlist, self.profile, kind)? } else { self.db.groups(playlist, kind, list.language.as_deref())? };
                 if list.group.as_ref().is_some_and(|g| !list.groups.contains(g)) {
                     list.group = None;
                 }
             }
             let (group, language) = (list.group.as_deref(), list.language.as_deref());
-            let query = Query { playlist, profile: self.profile, kind, search: &list.search, group, language, filter: list.filter };
+            let query = Query { playlist, profile: self.profile, kind, search: &list.search, group, language, filter: list.filter, order: list.order };
             self.db.find(&query, offset, PAGE)
         })();
         list.loaded = self.version;
@@ -1532,6 +1720,14 @@ impl App {
                 });
             });
         });
+        let list = &mut self.lists[index];
+        if list.filter == Filter::Favorites && (changed || !list.items.is_empty()) {
+            ui.horizontal_wrapped(|ui| {
+                for (order, label) in [(Order::Liked, t!("Watched most", "Meest bekeken")), (Order::Latest, t!("Watched last", "Laatst bekeken")), (Order::Name, t!("A to Z", "A tot Z"))] {
+                    changed |= choice(ui, &mut list.order, order, label);
+                }
+            });
+        }
         ui.add_space(4.0);
         let list = &mut self.lists[index];
         let mut scroll = egui::ScrollArea::vertical().id_salt(("list", index)).auto_shrink(false);
@@ -1665,10 +1861,11 @@ impl App {
         }
     }
 
-    fn detail_screen(&self, ui: &mut Ui, detail: &Detail, bottom: f32, actions: &mut Vec<Action>) -> Option<usize> {
+    /// Gives the season and the part of it that the viewer chose.
+    fn detail_screen(&self, ui: &mut Ui, detail: &Detail, bottom: f32, actions: &mut Vec<Action>) -> Option<(usize, usize)> {
         let (item, area) = (&detail.item, ui.max_rect());
         let (wide, margin) = (area.width() > 700.0, side_margin(area.width()));
-        let mut season = None;
+        let mut chosen = None;
         let next = self.next_up(&detail.info);
         // On a large screen the picture stays put behind the whole page and darkens while you scroll.
         if wide {
@@ -1736,64 +1933,69 @@ impl App {
             if seasons.is_empty() {
                 return;
             }
-            // The mouse wheel moves these two rows sideways; at their end it scrolls the page again.
+            // The mouse wheel moves the seasons sideways; at their end it scrolls the page again.
             ui.style_mut().always_scroll_the_only_direction = true;
-            let mut move_by = 0.0;
-            ui.allocate_ui_with_layout(vec2(ui.available_width(), 44.0), Layout::right_to_left(Align::Center), |ui| {
-                if wide && !remote::active() {
-                    ui.add_space(margin - 12.0);
-                    move_by = arrows(ui, t!("episodes", "afleveringen"));
-                }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    ui.spacing_mut().interact_size.y = 44.0;
-                    egui::ScrollArea::horizontal().id_salt("seasons").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.add_space(margin);
-                            for (i, name) in seasons.iter().enumerate() {
-                                let mut current = detail.season;
-                                if choice(ui, &mut current, i, name) {
-                                    season = Some(i);
-                                }
-                            }
-                        });
-                        remote::follow(ui, remote::CARD);
-                    });
-                });
-            });
-            ui.add_space(8.0);
-            let name = seasons[detail.season.min(seasons.len() - 1)];
-            let mut row = egui::ScrollArea::horizontal().id_salt(("episodes", name)).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
-            if detail.jump.take()
-                && let Some(place) = detail.info.episodes.iter().filter(|e| e.group == name).position(|e| next.is_some_and(|n| n.key == e.key))
-            {
-                row = row.horizontal_scroll_offset(place as f32 * 262.0);
+            ui.spacing_mut().interact_size.y = 44.0;
+            let season = detail.season.min(seasons.len() - 1);
+            let mut row = egui::ScrollArea::horizontal().id_salt("seasons").auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if detail.jump.take() {
+                // About as wide as "Season 12".
+                row = row.horizontal_scroll_offset((season as f32 * 112.0 - area.width() * 0.3).max(0.0));
             }
             row.show(ui, |ui| {
-                if move_by != 0.0 {
-                    ui.scroll_with_delta(vec2(move_by, 0.0));
-                }
-                ui.horizontal_top(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    ui.add_space(margin - 6.0);
-                    for episode in detail.info.episodes.iter().filter(|e| e.group == name) {
-                        let title = if self.full_names { episode.name.clone() } else { episode_title(&episode.name, &item.name) };
-                        if episode_card(ui, episode, &title, self.watched.get(&episode.key)).clicked() {
-                            actions.push(Action::Play { item: episode.clone(), parent: Some(item.clone()), from_start: false });
+                ui.horizontal(|ui| {
+                    ui.add_space(margin);
+                    for (i, name) in seasons.iter().enumerate() {
+                        let mut current = detail.season;
+                        if choice(ui, &mut current, i, name) {
+                            chosen = Some((i, 0));
                         }
                     }
-                    ui.add_space(margin);
                 });
                 remote::follow(ui, remote::CARD);
+            });
+            ui.style_mut().always_scroll_the_only_direction = false;
+            let episodes: Vec<&Item> = detail.info.episodes.iter().filter(|e| e.group == seasons[season]).collect();
+            let parts = parts(episodes.len());
+            let shown = parts[detail.part.min(parts.len() - 1)].clone();
+            egui::Frame::new().inner_margin(inner).show(ui, |ui| {
+                if parts.len() > 1 {
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, part) in parts.iter().enumerate() {
+                            let mut current = detail.part;
+                            if choice(ui, &mut current, i, &format!("{} - {}", part.start + 1, part.end)) {
+                                chosen = Some((season, i));
+                            }
+                        }
+                    });
+                }
+                ui.add_space(8.0);
+                // In rows and columns: a season can have hundreds.
+                let width = ui.available_width();
+                let columns = episode_columns(width);
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                for row in episodes[shown].chunks(columns) {
+                    ui.horizontal_top(|ui| {
+                        for episode in row {
+                            let title = if self.full_names { episode.name.clone() } else { episode_title(&episode.name, &item.name) };
+                            if episode_card(ui, width / columns as f32, episode, &title, self.watched.get(&episode.key)).clicked() {
+                                actions.push(Action::Play { item: (*episode).clone(), parent: Some(item.clone()), from_start: false });
+                            }
+                        }
+                    });
+                }
             });
             ui.add_space(bottom + 30.0);
             remote::follow_page(ui, under_bar(80.0));
         });
         swipe::to_page(ui, &scrolled);
+        self.detail_scrolled.set(scrolled.state.clamped_offset().y > 24.0);
         if wide {
             let alpha = (scrolled.state.clamped_offset().y * 0.8).min(190.0) as u8;
             ui.painter().set(shade, egui::epaint::RectShape::filled(area, 0.0, Color32::from_black_alpha(alpha)));
         }
-        season
+        chosen
     }
 
     /// "Season 2, 5. Title".
@@ -2207,6 +2409,7 @@ impl App {
             }
             ui.horizontal(|ui| {
                 let width = (ui.available_width() - 160.0).min(320.0);
+                remote::name_field(ui.ctx(), t!("Name of new profile", "Naam van nieuw profiel"));
                 let field = remote::text_field(ui, [width, 40.0], &mut self.new_profile, remote::Kind::Text, |text| text_field(text).hint_text(t!("Name of new profile", "Naam van nieuw profiel")));
                 let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let add = ui.add(egui::Button::new(t!("Add profile", "Profiel toevoegen")).min_size(vec2(0.0, 40.0))).clicked();
@@ -2284,6 +2487,14 @@ impl App {
                     actions.push(Action::Switch("no_match_rate", !on));
                 }
             }
+            if cfg!(target_os = "android") {
+                ui.add_space(28.0);
+                ui.heading(t!("Use the video chip", "Videochip gebruiken"));
+                ui.label(RichText::new(t!("Needed for smooth pictures. Turn it off only when the picture stays black or has wrong colors.", "Nodig voor vloeiend beeld. Zet dit alleen uit als het beeld zwart blijft of verkeerde kleuren heeft.")).color(MUTED));
+                if let Some(on) = on_off(ui, crate::vlc::HARDWARE.load(Ordering::Relaxed)) {
+                    actions.push(Action::Switch("no_video_chip", !on));
+                }
+            }
             self.update_section(ui, actions);
             remote::follow_page(ui, under_bar(0.0));
         });
@@ -2296,7 +2507,9 @@ impl App {
             UpdateState::Checking => t!("Looking for a new version…", "Zoeken naar een nieuwe versie…").into(),
             UpdateState::Current => t!("You have the latest version.", "Je hebt de nieuwste versie.").into(),
             UpdateState::Available(update) => tf!("Version {} is available.", "Versie {} is beschikbaar.", update.version),
+            UpdateState::Installing if cfg!(target_os = "android") => t!("Downloading the new version…", "Nieuwe versie ophalen…").into(),
             UpdateState::Installing => t!("Downloading the new version. The app restarts afterwards.", "Nieuwe versie downloaden. De app start daarna opnieuw.").into(),
+            UpdateState::Ready(update, _) => tf!("Version {} is ready to install.", "Versie {} staat klaar.", update.version),
             UpdateState::Failed(error) => error.clone(),
         };
         ui.label(RichText::new(format!("{} {}. {text}", update::NAME, update::VERSION)).color(MUTED));
@@ -2309,10 +2522,22 @@ impl App {
                     actions.push(Action::Update(update.clone()));
                 }
             }
+            UpdateState::Ready(..) => {
+                if primary_button(ui, t!("Install", "Installeren")).clicked() {
+                    actions.push(Action::InstallReady);
+                }
+            }
             UpdateState::Current | UpdateState::Failed(_) => {
                 if ui.add(egui::Button::new(t!("Check for updates", "Zoeken naar updates")).min_size(vec2(0.0, 40.0))).clicked() {
                     actions.push(Action::CheckUpdate);
                 }
+            }
+        }
+        if cfg!(target_os = "android") {
+            ui.add_space(8.0);
+            ui.label(RichText::new(t!("Get new versions by itself. It never asks while something plays, and you can always postpone.", "Nieuwe versies vanzelf ophalen. De vraag komt nooit tijdens het kijken, en uitstellen kan altijd.")).color(MUTED));
+            if let Some(on) = on_off(ui, self.auto_update) {
+                actions.push(Action::Switch("no_auto_update", !on));
             }
         }
         if SELF_UPDATING {
@@ -2390,6 +2615,7 @@ impl App {
     }
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        self.ask_update(ctx);
         if let Some((title, text)) = &self.notice {
             let modal = egui::Modal::new(egui::Id::unique("notice")).frame(dialog_frame()).show(ctx, |ui| {
                 ui.set_width(300.0);
@@ -2474,6 +2700,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.handle_messages();
         self.follow_server();
+        self.refresh_old_list();
         let server = self.records_on_server();
         if let Some(player) = &mut self.player {
             let id = player.item().remote_id.clone();
@@ -2553,8 +2780,8 @@ impl eframe::App for App {
                 if self.add.is_some() {
                     self.add_screen(ui, &mut actions);
                 } else if let Some(mut detail) = self.detail.take() {
-                    if let Some(season) = self.detail_screen(ui, &detail, taken.bottom, &mut actions) {
-                        detail.season = season;
+                    if let Some(chosen) = self.detail_screen(ui, &detail, taken.bottom, &mut actions) {
+                        (detail.season, detail.part) = chosen;
                     }
                     self.detail = Some(detail);
                 } else {
@@ -2571,8 +2798,12 @@ impl eframe::App for App {
             });
             let bar = area.with_max_y(area.top() + bar_height);
             if full {
-                let (dark, clear) = (Color32::from_black_alpha(if wide { 110 } else { 200 }), Color32::TRANSPARENT);
-                fade(ui.painter(), bar.with_max_y(bar.bottom() + 16.0), [dark, dark, clear, clear]);
+                // What scrolls behind the clock and the back button must not be read through them.
+                let scrolled = if self.detail.is_some() { self.detail_scrolled.get() } else { self.home.scrolled };
+                let (dark, clear) = (Color32::from_black_alpha(if scrolled { 250 } else if wide { 110 } else { 200 }), Color32::TRANSPARENT);
+let solid = if scrolled { bar.bottom() - 10.0 } else { bar.top() };
+                ui.painter().rect_filled(bar.with_max_y(solid), 0.0, dark);
+                fade(ui.painter(), bar.with_min_y(solid).with_max_y(bar.bottom() + 16.0), [dark, dark, clear, clear]);
             }
             window::drag_area(ui, bar);
             let row = bar.with_min_y(bar.bottom() - row_height).shrink2(vec2(margin, 0.0));
@@ -2802,9 +3033,25 @@ fn episode_title(name: &str, series: &str) -> String {
     }
 }
 
-fn episode_card(ui: &mut Ui, episode: &Item, title: &str, watched: Option<&Watched>) -> egui::Response {
-    let (rect, response) = clickable(ui, vec2(262.0, 236.0), &episode.name);
-    let image = Rect::from_min_size(rect.min + Vec2::splat(6.0), vec2(250.0, 141.0));
+/// A longer season is shown in parts of this many, which fills whole rows of two, three, four and six.
+const PART: usize = 24;
+
+/// A rest of a few episodes stays with the part before it.
+fn parts(episodes: usize) -> Vec<std::ops::Range<usize>> {
+    let count = (episodes.saturating_sub(6) / PART + usize::from(episodes.saturating_sub(6) % PART > 0)).max(1);
+    (0..count).map(|i| i * PART..if i + 1 == count { episodes } else { (i + 1) * PART }).collect()
+}
+
+fn episode_columns(width: f32) -> usize {
+    (width / if width < 560.0 { 165.0 } else { 185.0 }).floor().max(1.0) as usize
+}
+
+fn episode_card(ui: &mut Ui, width: f32, episode: &Item, title: &str, watched: Option<&Watched>) -> egui::Response {
+    let picture_height = (width - 12.0) * 9.0 / 16.0;
+    // Without a description there is nothing below the name.
+    let text_height = if episode.description.as_deref().unwrap_or_default().trim().is_empty() { 42.0 } else { 84.0 };
+    let (rect, response) = clickable(ui, vec2(width, picture_height + text_height), &episode.name);
+    let image = Rect::from_min_size(rect.min + Vec2::splat(6.0), vec2(width - 12.0, picture_height));
     ui.painter().rect_filled(image, 12.0, SURFACE);
     picture(ui, image, episode.logo.as_deref(), Some(12.0));
     if let Some(watched) = watched {
@@ -2950,9 +3197,10 @@ fn text_field(text: &mut String) -> egui::TextEdit<'_> {
     egui::TextEdit::singleline(text).margin(vec2(10.0, 8.0)).align(egui::Align2::LEFT_CENTER)
 }
 
-fn field(ui: &mut Ui, label: &str, text: &mut String, kind: remote::Kind) {
+fn field(ui: &mut Ui, name: &str, text: &mut String, kind: remote::Kind) {
     ui.add_space(8.0);
-    let label = ui.label(label);
+    let label = ui.label(name);
+    remote::name_field(ui.ctx(), name);
     ui.horizontal(|ui| {
         #[cfg(target_os = "android")]
         let width = ui.available_width() - 96.0;
@@ -3110,7 +3358,7 @@ fn apply_style(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AddForm, SIZES, Source, episode_title, new_playlist, tv_height};
+    use super::{good_moment, AddForm, PART, SIZES, Source, episode_columns, episode_title, parts, new_playlist, tv_height};
 
     /// At 100% a television looks as it always did, and every smaller size shows more.
     #[test]
@@ -3126,6 +3374,28 @@ mod tests {
         form.address = "http://tv.example:8080".into();
         let playlist = new_playlist(&form).unwrap();
         assert!(playlist.is_xtream && playlist.username.is_empty() && playlist.password.is_empty());
+    }
+
+    #[test]
+    fn a_long_season_comes_in_parts() {
+        assert_eq!(parts(0), [0..0]);
+        assert_eq!(parts(30), [0..30], "a few more stay together");
+        assert_eq!(parts(31), [0..24, 24..31]);
+        for episodes in 1..400 {
+            let parts = parts(episodes);
+            assert!(parts.iter().enumerate().all(|(i, p)| p.start == i * PART && !p.is_empty()), "{episodes}");
+            assert_eq!(parts.iter().map(|p| p.len()).sum::<usize>(), episodes);
+            // Where the viewer was is in the part that opens, which is the last one for the rest.
+            assert!((0..episodes).all(|e| parts[(e / PART).min(parts.len() - 1)].contains(&e)));
+        }
+        assert_eq!([300.0, 360.0, 880.0, 1160.0].map(episode_columns), [1, 2, 4, 6]);
+    }
+
+    #[test]
+    fn never_updates_while_watching_or_recording() {
+        assert!(good_moment(100, 0, false, false) && good_moment(100, 100, false, false));
+        assert!(!good_moment(100, 101, false, false), "postponed");
+        assert!(!good_moment(100, 0, true, false) && !good_moment(100, 0, false, true));
     }
 
     #[test]
