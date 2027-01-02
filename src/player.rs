@@ -367,7 +367,8 @@ impl PlayerScreen {
             });
         }
         // A choice that needs the picture in another form, or a graphics driver that can't do it: start again at the same place.
-        if self.recording.is_none() && self.player.as_ref().is_some_and(|p| p.is_planar() != self.wants_planes()) {
+        // Not while paused: starting again would also play.
+        if self.recording.is_none() && !self.paused && self.player.as_ref().is_some_and(|p| p.is_planar() != self.wants_planes()) {
             self.start(vlc, &ctx);
         }
         let waiting = self.has_played && self.is_waiting();
