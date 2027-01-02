@@ -2028,7 +2028,7 @@ dependencies = [
 
 [[package]]
 name = "mijn-iptv"
-version = "0.9.3"
+version = "0.9.4"
 dependencies = [
  "android_logger",
  "anyhow",
