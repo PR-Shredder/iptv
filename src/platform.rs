@@ -20,10 +20,35 @@ mod android {
     fn android_main(app: AndroidApp) {
         android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("mijn-iptv"));
         let _ = APP.set(app.clone());
+        if let Err(error) = end_with_window() {
+            log::error!("{error}");
+        }
         let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
         if let Err(error) = crate::app::run(options) {
             log::error!("{error}");
         }
+    }
+
+    /// Ends the process once Android has closed the window for good. The event loop never hears of that and would stay,
+    /// and every next start in the same process would close at once: an event loop can't be made twice.
+    fn end_with_window() -> jni::errors::Result<()> {
+        unsafe extern "C" {
+            fn _exit(status: i32) -> !;
+        }
+        let activity = java(|env, activity| env.new_global_ref(activity))?;
+        std::thread::spawn(move || {
+            let closed = || {
+                let vm = unsafe { jni::JavaVM::from_raw(app().vm_as_ptr().cast())? };
+                let mut env = vm.attach_current_thread_permanently()?;
+                env.call_method(&activity, "isDestroyed", "()Z", &[])?.z()
+            };
+            while !closed().unwrap_or(false) {
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            // Not `exit`: that cleans up what VLC's threads are still using.
+            unsafe { _exit(0) }
+        });
+        Ok(())
     }
 
     fn app() -> &'static AndroidApp {
