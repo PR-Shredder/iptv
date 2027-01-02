@@ -18,7 +18,8 @@ De app bevat geen zenders, streams of andere inhoud. Je voegt zelf een lijst toe
 - De volgende aflevering start vanzelf. Bij de aftiteling staat er een knop om meteen door te gaan.
 - **Intro overslaan**: de app vergelijkt beelden van afleveringen die je bekijkt. Na twee afleveringen van een seizoen, elk vanaf het begin, kent hij het intro; vanaf de derde staat de knop er. Bestanden met hoofdstukken hebben hem meteen.
 - Sluit je het grote beeld, dan speelt het verder in een hoek van het scherm. Was het gepauzeerd, dan stopt het.
-- Opschalen: beeld met een lage resolutie wordt scherper vergroot met wat je videokaart zelf biedt: NVIDIA RTX Video of Intel Video Super Resolution (Windows), Apple MetalFX (macOS 13 of nieuwer). Op alle andere apparaten met AMD FSR 1; nieuwere FSR-versies hebben gegevens nodig die alleen games hebben.
+- Grootte op het scherm: van 60 tot 130%, bij Instellingen; kleiner toont op een grote tv meer tegelijk.
+- Opschalen (staat standaard uit, aan te zetten bij Beeld in de speler): beeld met een lage resolutie wordt scherper vergroot met wat je videokaart zelf biedt: NVIDIA RTX Video of Intel Video Super Resolution (Windows), Apple MetalFX (macOS 13 of nieuwer). Op alle andere apparaten met AMD FSR 1; nieuwere FSR-versies hebben gegevens nodig die alleen games hebben.
 - **Kwaliteit van opschalen**: een schuif van zacht naar scherp, met meer detail en diepte.
 - Ruis verminderen, op elk apparaat.
 - Korte of volledige namen van afleveringen, te kiezen bij **Beheer**.

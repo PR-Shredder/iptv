@@ -61,9 +61,10 @@ pub struct PlayerScreen {
     message: Option<(&'static str, Instant)>,
 }
 
-/// Values of the setting for upscaling. The best is what the graphics card offers itself, or else FSR.
-const BEST: i64 = 0;
-const OFF: i64 = 1;
+/// Values of the setting for upscaling. Off until somebody chooses it: many television boxes are too slow for it.
+/// The best is what the graphics card offers itself, or else FSR.
+const OFF: i64 = 0;
+const BEST: i64 = 1;
 const FSR: i64 = 2;
 
 /// Quality of upscaling until the viewer chooses another.
@@ -764,7 +765,7 @@ impl PlayerScreen {
             for (value, label) in own.map(|name| (BEST, name)).into_iter().chain([(fsr, "AMD FSR 1"), (OFF, t!("Off", "Uit"))]) {
                 if menu_row(ui, label, current == value) {
                     self.settings.upscaling = value;
-                    outcomes.push(Outcome::Set("no_upscaling", value));
+                    outcomes.push(Outcome::Set("upscaling", value));
                 }
             }
             if upscaling != OFF {

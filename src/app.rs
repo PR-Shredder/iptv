@@ -122,6 +122,14 @@ enum Tab {
     Recordings,
 }
 
+/// Sizes to choose from, in percent.
+const SIZES: [i64; 7] = [60, 70, 80, 90, 100, 115, 130];
+
+/// Height of a television in points: 540 as Android TV itself does it, more when everything is smaller.
+fn tv_height(size: i64) -> f32 {
+    54000.0 / size as f32
+}
+
 /// Elsewhere the browser downloads an update, and the viewer installs it.
 const SELF_UPDATING: bool = cfg!(not(any(target_os = "android", target_os = "macos")));
 
@@ -254,6 +262,8 @@ enum Action {
     /// A setting that is on or off.
     Switch(&'static str, bool),
     FullNames(bool),
+    /// Size of everything on the screen, in percent.
+    Size(i64),
     Dutch(bool),
 }
 
@@ -334,6 +344,10 @@ pub struct App {
     server_asked: std::time::Instant,
     /// Setting: show episode names exactly as the provider sends them.
     full_names: bool,
+    /// Size of everything on the screen, in percent; smaller shows more.
+    size: i64,
+    /// The size as it is drawn now.
+    drawn_size: i64,
     /// Setting: record on this device, also when the server can.
     record_here: bool,
     new_profile: String,
@@ -396,6 +410,8 @@ impl App {
             on_server: None,
             server_asked: std::time::Instant::now(),
             full_names: false,
+            size: 100,
+            drawn_size: 100,
             record_here: false,
             new_profile: String::new(),
             busy: None,
@@ -425,6 +441,7 @@ impl App {
         self.profiles = self.db.profiles()?;
         let (playlist, profile) = (self.db.setting("playlist")?, self.db.setting("profile")?);
         self.full_names = self.db.setting("full_names")? != 0;
+        self.size = (100 + self.db.setting("size")?).clamp(SIZES[0], SIZES[SIZES.len() - 1]);
         text::set_dutch(self.db.setting("dutch")? != 0);
         let before = self.playlist.take();
         self.playlist = self.playlists.iter().find(|p| p.id == playlist).or(self.playlists.first()).cloned();
@@ -439,7 +456,7 @@ impl App {
         self.auto_update = self.db.setting("auto_update")? != 0;
         let [audio, subtitles] = player::LANGUAGES;
         self.player_settings = player::Settings {
-            upscaling: self.db.setting("no_upscaling")?,
+            upscaling: self.db.setting("upscaling")?,
             quality: player::QUALITY + self.db.setting("upscale_quality")?,
             denoise: self.db.setting("denoise")? != 0,
             volume: 100 - self.db.setting("quieter")?,
@@ -729,6 +746,7 @@ impl App {
                 self.home.hero = None;
             }
             Action::FullNames(on) => self.choose("full_names", on.into()),
+            Action::Size(percent) => self.choose("size", percent - 100),
             Action::Fullscreen => {
                 self.docked = false;
                 if let Some(player) = &mut self.player {
@@ -2189,6 +2207,18 @@ impl App {
             });
 
             ui.add_space(28.0);
+            ui.heading(t!("Size on the screen", "Grootte op het scherm"));
+            ui.label(RichText::new(t!("Smaller shows more at once, for example on a large television.", "Kleiner toont meer tegelijk, bijvoorbeeld op een grote tv.")).color(MUTED));
+            ui.horizontal_wrapped(|ui| {
+                let mut size = self.size;
+                for value in SIZES {
+                    if choice(ui, &mut size, value, &format!("{value}%")) {
+                        actions.push(Action::Size(value));
+                    }
+                }
+            });
+
+            ui.add_space(28.0);
             ui.heading(t!("Episode names", "Namen van afleveringen"));
             let example = if self.full_names { t!("As your provider sends them, for example: Show (EN) - S01E02 - Title", "Zoals je aanbieder ze stuurt, bijvoorbeeld: Serie (NL) - S01E02 - Titel") } else { t!("Only number and title, for example: 2. Title", "Alleen nummer en titel, bijvoorbeeld: 2. Titel") };
             ui.label(RichText::new(example).color(MUTED));
@@ -2431,8 +2461,15 @@ impl eframe::App for App {
         }
         platform::immersive(self.player.is_some() && !self.docked);
         // The same size on every television: 540 points high, as Android TV itself does it.
-        if platform::tv() && ctx.content_rect().height() > 620.0 {
-            ctx.set_pixels_per_point(ctx.content_rect().height() * ctx.pixels_per_point() / 540.0);
+        // The viewer may want it smaller: on a large television there is room for more.
+        if platform::tv() {
+            let (now, wanted) = (ctx.content_rect().height(), tv_height(self.size));
+            if (now - wanted).abs() > wanted * 0.02 {
+                ctx.set_pixels_per_point(now * ctx.pixels_per_point() / wanted);
+            }
+        } else if self.drawn_size != self.size {
+            self.drawn_size = self.size;
+            ctx.set_zoom_factor(self.size as f32 / 100.0);
         }
         if ctx.input(|i| i.key_pressed(Key::BrowserBack)) && remote::back(&ctx) {
             ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::BrowserBack));
@@ -3037,7 +3074,14 @@ fn apply_style(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
-    use super::{AddForm, Source, episode_title, new_playlist};
+    use super::{AddForm, SIZES, Source, episode_title, new_playlist, tv_height};
+
+    /// At 100% a television looks as it always did, and every smaller size shows more.
+    #[test]
+    fn a_smaller_size_shows_more_on_a_television() {
+        assert_eq!(tv_height(100), 540.0);
+        assert!(SIZES.windows(2).all(|s| tv_height(s[0]) > tv_height(s[1])));
+    }
 
     #[test]
     fn needs_an_address_but_no_login() {
